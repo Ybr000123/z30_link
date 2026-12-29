@@ -54,6 +54,9 @@ class NikonZ30Controller extends ChangeNotifier {
   int? _currentLiveViewSizeValue;
   List<int> _supportedLiveViewCompressions = const [];
   int? _currentLiveViewCompressionValue;
+  int? _liveViewCompressionDataType;
+  int _targetCompressionLevel = 2; // Sweet spot for Z30 2.4GHz Wi-Fi
+  bool _logNextFrameSize = true;
 
   // Movie recording state
   bool _isRecording = false;
@@ -113,6 +116,10 @@ class NikonZ30Controller extends ChangeNotifier {
   List<int> get supportedLiveViewCompressions =>
       List.unmodifiable(_supportedLiveViewCompressions);
   int? get currentLiveViewCompressionValue => _currentLiveViewCompressionValue;
+
+  void setTargetCompressionLevel(int level) {
+    _targetCompressionLevel = level.clamp(0, 5);
+  }
 
   void updateDecodedLiveViewSize(int width, int height) {
     if (width == _liveViewWidth && height == _liveViewHeight) return;
@@ -247,7 +254,15 @@ class NikonZ30Controller extends ChangeNotifier {
       }
     } catch (e) {
       _phase = ConnectionPhase.error;
-      _errorMessage = e.toString();
+      final localIp = _client.boundLocalIp;
+      if (_host == '192.168.1.1' &&
+          localIp != null &&
+          !localIp.startsWith('192.168.1.')) {
+        _errorMessage =
+            '当前 Wi-Fi ($localIp) 不是 Z30 热点，请先在 iPhone 无线局域网中切回 Z30 Wi-Fi';
+      } else {
+        _errorMessage = e.toString();
+      }
       _statusMessage = '连接失败';
       _addLog(LogLevel.error, '连接流程失败: $e');
       await _client.disconnect(silent: true);
@@ -597,7 +612,7 @@ class NikonZ30Controller extends ChangeNotifier {
       _addLog(LogLevel.warn, '自动配置 LiveView 分辨率失败: $e');
     }
 
-    // 2. Maximize LiveView compression quality (0xD1BC: higher value = better quality)
+    // 2. Tune LiveView compression quality (0xD1BC) to sweet spot (default 2)
     try {
       final resp = await _client.sendCommand(
         PtpOpCode.getDevicePropDesc,
@@ -609,6 +624,7 @@ class NikonZ30Controller extends ChangeNotifier {
         final parsed = PtpipCodec.parseDevicePropDesc(resp.data);
         final current = parsed.currentValue is int ? parsed.currentValue as int : null;
         final supported = parsed.enumValues.whereType<int>().toList()..sort();
+        _liveViewCompressionDataType = parsed.dataType;
         _supportedLiveViewCompressions = supported;
         _currentLiveViewCompressionValue = current;
         _addLog(
@@ -616,9 +632,9 @@ class NikonZ30Controller extends ChangeNotifier {
           'LiveView 压缩档位: current=$current supported=$supported',
         );
         if (parsed.writable && supported.isNotEmpty) {
-          final maxVal = supported.last;
-          if (current != maxVal) {
-            final writer = PtpWriter()..writeTypedValue(parsed.dataType, maxVal);
+          final target = _closestSupported(supported, _targetCompressionLevel);
+          if (current != target) {
+            final writer = PtpWriter()..writeTypedValue(parsed.dataType, target);
             final setResp = await _client.sendCommand(
               PtpOpCode.setDevicePropValue,
               params: const [PtpPropCode.nikonLiveViewImageCompression],
@@ -628,8 +644,12 @@ class NikonZ30Controller extends ChangeNotifier {
               verboseLog: true,
             );
             if (setResp.isOk) {
-              _currentLiveViewCompressionValue = maxVal;
-              _addLog(LogLevel.info, '已自动拉满 LiveView 画质压缩: 0xD1BC=$maxVal');
+              _currentLiveViewCompressionValue = target;
+              _logNextFrameSize = true;
+              _addLog(
+                LogLevel.info,
+                '已配置 LiveView 画质甜点: 0xD1BC=$target (可选: $supported)',
+              );
             } else {
               _addLog(
                 LogLevel.warn,
@@ -647,6 +667,57 @@ class NikonZ30Controller extends ChangeNotifier {
     notifyListeners();
   }
 
+  int _closestSupported(List<int> sortedValues, int desired) {
+    return sortedValues.reduce(
+      (a, b) => (a - desired).abs() <= (b - desired).abs() ? a : b,
+    );
+  }
+
+  /// Applies a user-tuned `0xD1BC` compression level (0=fastest..5=highest quality).
+  Future<bool> applyLiveViewCompressionLevel(int level) async {
+    _targetCompressionLevel = level.clamp(0, 5);
+    if (!_client.isConnected) return false;
+    final target = _supportedLiveViewCompressions.isNotEmpty
+        ? _closestSupported(_supportedLiveViewCompressions, _targetCompressionLevel)
+        : _targetCompressionLevel;
+    final dataType = _liveViewCompressionDataType ?? PtpDataType.uint8;
+
+    final wasRunning = _liveViewEnabled;
+    if (wasRunning) {
+      await stopLiveView(sendCommand: true);
+    }
+    try {
+      final writer = PtpWriter()..writeTypedValue(dataType, target);
+      final resp = await _client.sendCommand(
+        PtpOpCode.setDevicePropValue,
+        params: const [PtpPropCode.nikonLiveViewImageCompression],
+        dataOut: writer.toBytes(),
+        priority: CommandPriority.high,
+        timeout: const Duration(seconds: 4),
+        verboseLog: true,
+      );
+      if (resp.isOk) {
+        _currentLiveViewCompressionValue = target;
+        _logNextFrameSize = true;
+        _addLog(LogLevel.info, '已更新图传画质/帧率平衡: 0xD1BC=$target');
+      } else {
+        _addLog(
+          LogLevel.warn,
+          '更新 0xD1BC 返回 ${PtpResponseCode.describe(resp.responseCode)}',
+        );
+      }
+      return resp.isOk;
+    } catch (e) {
+      _addLog(LogLevel.warn, '更新 0xD1BC 异常: $e');
+      return false;
+    } finally {
+      if (wasRunning && _client.isConnected && !_liveViewPausedForGallery) {
+        await startLiveView();
+      }
+      notifyListeners();
+    }
+  }
+
   Future<void> _liveViewLoop() async {
     var consecutiveErrors = 0;
     try {
@@ -655,7 +726,7 @@ class NikonZ30Controller extends ChangeNotifier {
           final resp = await _client.sendCommand(
             PtpOpCode.nikonGetLiveViewImage,
             priority: CommandPriority.normal,
-            timeout: const Duration(seconds: 4),
+            timeout: const Duration(seconds: 6),
           );
           if (!_liveViewEnabled || !_client.isConnected || _liveViewPausedForGallery) {
             break;
@@ -666,7 +737,8 @@ class NikonZ30Controller extends ChangeNotifier {
               hintOffset: _liveViewHeaderLen,
             );
             if (frame != null) {
-              if (_liveViewHeaderLen != frame.headerLength) {
+              if (_logNextFrameSize || _liveViewHeaderLen != frame.headerLength) {
+                _logNextFrameSize = false;
                 _liveViewHeaderLen = frame.headerLength;
                 _addLog(
                   LogLevel.info,

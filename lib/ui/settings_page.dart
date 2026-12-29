@@ -183,6 +183,58 @@ class _SettingsPageState extends State<SettingsPage> {
               _SectionTitle('监视器辅助参数', brightness),
               IosGroupedCard(
                 children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '图传画质/帧率平衡',
+                                style: TextStyle(fontSize: 15, color: IosPalette.label(brightness)),
+                              ),
+                            ),
+                            Text(
+                              '${settings.liveViewCompressionLevel} / 5',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: accent,
+                                fontFamily: 'monospace',
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '0 极速流畅 · 2 默认甜点 · 5 超清（2.4GHz 易波动）',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: IosPalette.secondaryLabel(brightness),
+                          ),
+                        ),
+                        SizedBox(
+                          width: double.infinity,
+                          child: CupertinoSlider(
+                            value: settings.liveViewCompressionLevel.toDouble(),
+                            min: 0,
+                            max: 5,
+                            divisions: 5,
+                            activeColor: accent,
+                            onChanged: (v) {
+                              settings.setLiveViewCompressionLevel(v.round());
+                            },
+                            onChangeEnd: (v) {
+                              unawaited(ctrl.applyLiveViewCompressionLevel(v.round()));
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 0.5, indent: 14, color: sepColor),
                   _SwitchRow(
                     title: '竖屏铺满画面（无黑边）',
                     value: settings.fillPortrait,
@@ -466,7 +518,7 @@ class _SettingsPageState extends State<SettingsPage> {
               const SizedBox(height: 18),
               Center(
                 child: Text(
-                  'Z30 Link v0.4 · 尼康 Z30 无线监视与传图',
+                  'Z30 Link v0.5 · 尼康 Z30 无线监视与传图',
                   style: TextStyle(
                     fontSize: 12,
                     color: IosPalette.secondaryLabel(brightness),

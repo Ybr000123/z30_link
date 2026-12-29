@@ -303,10 +303,13 @@ class MockNikonZ30Server {
             ..writeUint8(0)
             ..writeUint8(currentLiveViewCompression)
             ..writeUint8(2) // enum
-            ..writeUint16(3)
+            ..writeUint16(6)
             ..writeUint8(0)
             ..writeUint8(1)
-            ..writeUint8(2);
+            ..writeUint8(2)
+            ..writeUint8(3)
+            ..writeUint8(4)
+            ..writeUint8(5);
           _sendDataAndOk(socket, txId, w.toBytes());
           return;
         }
@@ -512,10 +515,10 @@ void main() {
       expect(controller.isRecording, isFalse);
       expect(server.movieStopped, isTrue);
 
-      // Verify LiveView size (0xD1AC) and compression (0xD1BC) were both auto-maximized
+      // Verify LiveView size (0xD1AC) is maxed at 3 and compression (0xD1BC) uses sweet spot 2
       expect(controller.supportedLiveViewSizes, [1, 2, 3]);
       expect(server.currentLiveViewSize, 3);
-      expect(controller.supportedLiveViewCompressions, [0, 1, 2]);
+      expect(controller.supportedLiveViewCompressions, [0, 1, 2, 3, 4, 5]);
       expect(server.currentLiveViewCompression, 2);
 
       // Pause LiveView for gallery, load gallery, test 2MP fast preview & full download

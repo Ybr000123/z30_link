@@ -42,6 +42,7 @@ class AppSettings extends ChangeNotifier {
   static const String _kShowPeaking = 'show_peaking';
   static const String _kPeakingThreshold = 'peaking_threshold';
   static const String _kPeakingColor = 'peaking_color';
+  static const String _kLiveViewCompression = 'live_view_compression';
 
   SharedPreferences? _prefs;
 
@@ -56,6 +57,7 @@ class AppSettings extends ChangeNotifier {
   bool _showPeaking = false;
   double _peakingThreshold = 0.22;
   PeakingColorChoice _peakingColor = PeakingColorChoice.red;
+  int _liveViewCompressionLevel = 2; // Sweet spot for Z30 2.4GHz: crisp yet fast & stable
 
   AppThemeChoice get themeChoice => _themeChoice;
   String get cameraHost => _cameraHost;
@@ -68,6 +70,7 @@ class AppSettings extends ChangeNotifier {
   bool get showPeaking => _showPeaking;
   double get peakingThreshold => _peakingThreshold;
   PeakingColorChoice get peakingColor => _peakingColor;
+  int get liveViewCompressionLevel => _liveViewCompressionLevel;
 
   Future<void> load() async {
     try {
@@ -92,6 +95,8 @@ class AppSettings extends ChangeNotifier {
           peakColorIdx < PeakingColorChoice.values.length) {
         _peakingColor = PeakingColorChoice.values[peakColorIdx];
       }
+      _liveViewCompressionLevel =
+          (prefs.getInt(_kLiveViewCompression) ?? _liveViewCompressionLevel).clamp(0, 5);
       notifyListeners();
     } catch (_) {
       // Fallback to in-memory defaults in headless tests
@@ -175,6 +180,14 @@ class AppSettings extends ChangeNotifier {
     if (_peakingColor == value) return;
     _peakingColor = value;
     _prefs?.setInt(_kPeakingColor, value.index);
+    notifyListeners();
+  }
+
+  void setLiveViewCompressionLevel(int value) {
+    final clamped = value.clamp(0, 5);
+    if (_liveViewCompressionLevel == clamped) return;
+    _liveViewCompressionLevel = clamped;
+    _prefs?.setInt(_kLiveViewCompression, clamped);
     notifyListeners();
   }
 }
