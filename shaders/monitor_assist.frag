@@ -55,10 +55,24 @@ void main() {
 
   texUv = clamp(texUv, vec2(0.0), vec2(1.0));
   vec3 color = texture(uTexture, texUv).rgb;
+  vec2 px = 1.0 / safeTex;
+
+  // Lightweight 4-neighbor contrast-adaptive sharpening (CAS-lite) for crisp
+  // LiveView monitoring with near-zero GPU cost and halo suppression.
+  if (inBounds) {
+    vec3 cN = texture(uTexture, clamp(texUv + vec2(0.0, -px.y), 0.0, 1.0)).rgb;
+    vec3 cS = texture(uTexture, clamp(texUv + vec2(0.0, px.y), 0.0, 1.0)).rgb;
+    vec3 cW = texture(uTexture, clamp(texUv + vec2(-px.x, 0.0), 0.0, 1.0)).rgb;
+    vec3 cE = texture(uTexture, clamp(texUv + vec2(px.x, 0.0), 0.0, 1.0)).rgb;
+    vec3 minC = min(color, min(min(cN, cS), min(cW, cE)));
+    vec3 maxC = max(color, max(max(cN, cS), max(cW, cE)));
+    vec3 avgN = (cN + cS + cW + cE) * 0.25;
+    vec3 sharpened = color + (color - avgN) * 0.38;
+    color = clamp(sharpened, minC, maxC);
+  }
 
   // Focus Peaking (3x3 Sobel edge detection)
   if (inBounds && uPeakingEnabled > 0.5) {
-    vec2 px = 1.0 / safeTex;
     float tl = luma(texture(uTexture, clamp(texUv + vec2(-px.x, -px.y), 0.0, 1.0)).rgb);
     float tc = luma(texture(uTexture, clamp(texUv + vec2(0.0, -px.y), 0.0, 1.0)).rgb);
     float tr = luma(texture(uTexture, clamp(texUv + vec2(px.x, -px.y), 0.0, 1.0)).rgb);

@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../models/app_settings.dart';
 import '../models/camera_models.dart';
 import 'ptpip_client.dart';
 import 'ptpip_codec.dart';
@@ -52,9 +51,9 @@ class NikonZ30Controller extends ChangeNotifier {
   DateTime _fpsWindowStart = DateTime.now();
   double _liveViewFps = 0.0;
   List<int> _supportedLiveViewSizes = const [];
-  int? _liveViewSizeDataType;
   int? _currentLiveViewSizeValue;
-  LiveViewQualityChoice _preferredLiveViewQuality = LiveViewQualityChoice.high;
+  List<int> _supportedLiveViewCompressions = const [];
+  int? _currentLiveViewCompressionValue;
 
   // Movie recording state
   bool _isRecording = false;
@@ -111,12 +110,18 @@ class NikonZ30Controller extends ChangeNotifier {
   int get liveViewHeight => _liveViewHeight;
   List<int> get supportedLiveViewSizes => List.unmodifiable(_supportedLiveViewSizes);
   int? get currentLiveViewSizeValue => _currentLiveViewSizeValue;
-  LiveViewQualityChoice get preferredLiveViewQuality => _preferredLiveViewQuality;
+  List<int> get supportedLiveViewCompressions =>
+      List.unmodifiable(_supportedLiveViewCompressions);
+  int? get currentLiveViewCompressionValue => _currentLiveViewCompressionValue;
 
   void updateDecodedLiveViewSize(int width, int height) {
     if (width == _liveViewWidth && height == _liveViewHeight) return;
+    final firstSeen = _liveViewWidth == 0 && _liveViewHeight == 0;
     _liveViewWidth = width;
     _liveViewHeight = height;
+    if (firstSeen && width > 0 && height > 0) {
+      _addLog(LogLevel.info, 'LiveView 实际画面: $width×$height');
+    }
     notifyListeners();
   }
 
@@ -232,13 +237,12 @@ class NikonZ30Controller extends ChangeNotifier {
       _statusMessage = '已连接 ${cameraName ?? _host}';
       notifyListeners();
 
-      // Load initial camera parameters & probe LiveView size options
+      // Load initial camera parameters & maximize LiveView quality automatically
       await refreshParameters();
-      await _probeLiveViewImageSizes();
+      await _configureOptimalLiveView();
 
       // Automatically start Live View when connected
       if (!_liveViewPausedForGallery) {
-        await applyLiveViewQuality(_preferredLiveViewQuality, restartIfRunning: false);
         await startLiveView();
       }
     } catch (e) {
@@ -547,8 +551,12 @@ class NikonZ30Controller extends ChangeNotifier {
     unawaited(_liveViewLoop());
   }
 
-  Future<void> _probeLiveViewImageSizes() async {
+  /// Automatically configures Nikon LiveView to the highest supported
+  /// resolution (`0xD1AC`) and highest quality compression (`0xD1BC`).
+  Future<void> _configureOptimalLiveView() async {
     if (!_client.isConnected) return;
+
+    // 1. Maximize LiveView image size (0xD1AC: e.g. 3 = XGA)
     try {
       final resp = await _client.sendCommand(
         PtpOpCode.getDevicePropDesc,
@@ -556,73 +564,87 @@ class NikonZ30Controller extends ChangeNotifier {
         priority: CommandPriority.high,
         timeout: const Duration(seconds: 4),
       );
-      if (!resp.isOk || resp.data.isEmpty) return;
-      final parsed = PtpipCodec.parseDevicePropDesc(resp.data);
-      _liveViewSizeDataType = parsed.dataType;
-      _currentLiveViewSizeValue = parsed.currentValue is int ? parsed.currentValue as int : null;
-      _supportedLiveViewSizes = parsed.enumValues.whereType<int>().toList()..sort();
-      _addLog(
-        LogLevel.info,
-        'LiveView 分辨率档位: current=$_currentLiveViewSizeValue supported=$_supportedLiveViewSizes',
-      );
-      notifyListeners();
+      if (resp.isOk && resp.data.isNotEmpty) {
+        final parsed = PtpipCodec.parseDevicePropDesc(resp.data);
+        final current = parsed.currentValue is int ? parsed.currentValue as int : null;
+        final supported = parsed.enumValues.whereType<int>().toList()..sort();
+        _supportedLiveViewSizes = supported;
+        _currentLiveViewSizeValue = current;
+        _addLog(
+          LogLevel.info,
+          'LiveView 分辨率档位: current=$current supported=$supported',
+        );
+        if (parsed.writable && supported.isNotEmpty) {
+          final maxVal = supported.last;
+          if (current != maxVal) {
+            final writer = PtpWriter()..writeTypedValue(parsed.dataType, maxVal);
+            final setResp = await _client.sendCommand(
+              PtpOpCode.setDevicePropValue,
+              params: const [PtpPropCode.nikonLiveViewImageSize],
+              dataOut: writer.toBytes(),
+              priority: CommandPriority.high,
+              timeout: const Duration(seconds: 4),
+              verboseLog: true,
+            );
+            if (setResp.isOk) {
+              _currentLiveViewSizeValue = maxVal;
+              _addLog(LogLevel.info, '已自动拉满 LiveView 分辨率: 0xD1AC=$maxVal');
+            }
+          }
+        }
+      }
     } catch (e) {
-      _addLog(LogLevel.warn, '探测 LiveView 分辨率档位失败: $e');
-    }
-  }
-
-  Future<bool> applyLiveViewQuality(
-    LiveViewQualityChoice choice, {
-    bool restartIfRunning = true,
-  }) async {
-    _preferredLiveViewQuality = choice;
-    if (!_client.isConnected) {
-      notifyListeners();
-      return false;
+      _addLog(LogLevel.warn, '自动配置 LiveView 分辨率失败: $e');
     }
 
-    var target = choice.ptpValue;
-    if (_supportedLiveViewSizes.isNotEmpty && !_supportedLiveViewSizes.contains(target)) {
-      target = _supportedLiveViewSizes.reduce(
-        (a, b) => (a - target).abs() <= (b - target).abs() ? a : b,
-      );
-    }
-
-    final dataType = _liveViewSizeDataType ?? PtpDataType.uint8;
-    final wasRunning = _liveViewEnabled && restartIfRunning;
-    if (wasRunning) {
-      await stopLiveView(sendCommand: true);
-    }
-
+    // 2. Maximize LiveView compression quality (0xD1BC: higher value = better quality)
     try {
-      final writer = PtpWriter()..writeTypedValue(dataType, target);
       final resp = await _client.sendCommand(
-        PtpOpCode.setDevicePropValue,
-        params: const [PtpPropCode.nikonLiveViewImageSize],
-        dataOut: writer.toBytes(),
+        PtpOpCode.getDevicePropDesc,
+        params: const [PtpPropCode.nikonLiveViewImageCompression],
         priority: CommandPriority.high,
         timeout: const Duration(seconds: 4),
-        verboseLog: true,
       );
-      if (resp.isOk) {
-        _currentLiveViewSizeValue = target;
-        _addLog(LogLevel.info, '已切换 LiveView 画质: ${choice.label} (0xD1AC=$target)');
-      } else {
+      if (resp.isOk && resp.data.isNotEmpty) {
+        final parsed = PtpipCodec.parseDevicePropDesc(resp.data);
+        final current = parsed.currentValue is int ? parsed.currentValue as int : null;
+        final supported = parsed.enumValues.whereType<int>().toList()..sort();
+        _supportedLiveViewCompressions = supported;
+        _currentLiveViewCompressionValue = current;
         _addLog(
-          LogLevel.warn,
-          '设置 LiveView 画质返回 ${PtpResponseCode.describe(resp.responseCode)}',
+          LogLevel.info,
+          'LiveView 压缩档位: current=$current supported=$supported',
         );
+        if (parsed.writable && supported.isNotEmpty) {
+          final maxVal = supported.last;
+          if (current != maxVal) {
+            final writer = PtpWriter()..writeTypedValue(parsed.dataType, maxVal);
+            final setResp = await _client.sendCommand(
+              PtpOpCode.setDevicePropValue,
+              params: const [PtpPropCode.nikonLiveViewImageCompression],
+              dataOut: writer.toBytes(),
+              priority: CommandPriority.high,
+              timeout: const Duration(seconds: 4),
+              verboseLog: true,
+            );
+            if (setResp.isOk) {
+              _currentLiveViewCompressionValue = maxVal;
+              _addLog(LogLevel.info, '已自动拉满 LiveView 画质压缩: 0xD1BC=$maxVal');
+            } else {
+              _addLog(
+                LogLevel.warn,
+                '设置 LiveView 压缩档位返回 ${PtpResponseCode.describe(setResp.responseCode)}',
+              );
+            }
+          }
+        }
       }
-      return resp.isOk;
     } catch (e) {
-      _addLog(LogLevel.warn, '设置 LiveView 画质异常: $e');
-      return false;
-    } finally {
-      if (wasRunning && _client.isConnected && !_liveViewPausedForGallery) {
-        await startLiveView();
-      }
-      notifyListeners();
+      // Optional vendor property; log quietly and continue
+      _addLog(LogLevel.info, '相机不支持 0xD1BC 压缩调节: $e');
     }
+
+    notifyListeners();
   }
 
   Future<void> _liveViewLoop() async {
@@ -639,7 +661,10 @@ class NikonZ30Controller extends ChangeNotifier {
             break;
           }
           if (resp.isOk && resp.data.isNotEmpty) {
-            final frame = PtpipCodec.extractLiveViewJpeg(resp.data);
+            final frame = PtpipCodec.extractLiveViewJpeg(
+              resp.data,
+              hintOffset: _liveViewHeaderLen,
+            );
             if (frame != null) {
               if (_liveViewHeaderLen != frame.headerLength) {
                 _liveViewHeaderLen = frame.headerLength;
@@ -666,7 +691,15 @@ class NikonZ30Controller extends ChangeNotifier {
           } else {
             consecutiveErrors++;
             if (resp.responseCode == PtpResponseCode.nikonNotLiveView) {
-              _addLog(LogLevel.warn, '相机退出 LiveView，尝试重新开启');
+              _addLog(LogLevel.warn, '相机退出 LiveView，等待就绪后重新开启');
+              await Future<void>.delayed(const Duration(milliseconds: 120));
+              try {
+                await _client.sendCommand(
+                  PtpOpCode.nikonDeviceReady,
+                  priority: CommandPriority.high,
+                  timeout: const Duration(seconds: 2),
+                );
+              } catch (_) {}
               await _client.sendCommand(
                 PtpOpCode.nikonStartLiveView,
                 priority: CommandPriority.high,

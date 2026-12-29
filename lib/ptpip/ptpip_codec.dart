@@ -453,11 +453,23 @@ class PtpipCodec {
     );
   }
 
-  /// Extracts the embedded JPEG from Nikon LiveView payload by scanning for
-  /// JPEG SOI marker `FF D8 FF` (handles Z30 1024-byte header as well as older
-  /// 384/512-byte headers cleanly).
-  static LiveViewFrame? extractLiveViewJpeg(Uint8List payload) {
+  /// Extracts the embedded JPEG from Nikon LiveView payload by checking
+  /// [hintOffset] in O(1) first, then falling back to scanning for `FF D8 FF`.
+  static LiveViewFrame? extractLiveViewJpeg(
+    Uint8List payload, {
+    int hintOffset = 0,
+  }) {
     if (payload.length < 4) return null;
+    if (hintOffset > 0 &&
+        hintOffset <= payload.length - 3 &&
+        payload[hintOffset] == 0xFF &&
+        payload[hintOffset + 1] == 0xD8 &&
+        payload[hintOffset + 2] == 0xFF) {
+      return LiveViewFrame(
+        headerLength: hintOffset,
+        jpegBytes: Uint8List.sublistView(payload, hintOffset),
+      );
+    }
     for (var i = 0; i <= payload.length - 3; i++) {
       if (payload[i] == 0xFF && payload[i + 1] == 0xD8 && payload[i + 2] == 0xFF) {
         return LiveViewFrame(

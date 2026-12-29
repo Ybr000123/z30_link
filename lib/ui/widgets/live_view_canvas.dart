@@ -152,7 +152,7 @@ class _LiveViewCanvasState extends State<LiveViewCanvas>
 
   Future<void> _updateHistogram(ui.Image image, {bool force = false}) async {
     final now = DateTime.now();
-    if (!force && now.difference(_lastHistAt).inMilliseconds < 200) return;
+    if (!force && now.difference(_lastHistAt).inMilliseconds < 350) return;
     _lastHistAt = now;
     try {
       final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);

@@ -373,13 +373,6 @@ class _MonitorPageState extends State<MonitorPage> {
     return parts.join(' · ');
   }
 
-  void _cycleLiveViewQuality(NikonZ30Controller ctrl, AppSettings settings) {
-    final next = settings.liveViewQuality.next;
-    settings.setLiveViewQuality(next);
-    unawaited(ctrl.applyLiveViewQuality(next));
-    _toast('取景画质已切换为「${next.label}」');
-  }
-
   Widget _buildPortraitLayout(NikonZ30Controller ctrl, AppSettings settings) {
     final brightness = Theme.of(context).brightness;
     final accent = IosPalette.accent(brightness);
@@ -560,13 +553,6 @@ class _MonitorPageState extends State<MonitorPage> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               children: [
-                _ToolChip(
-                  icon: CupertinoIcons.gauge,
-                  label: settings.liveViewQuality.label,
-                  active: settings.liveViewQuality == LiveViewQualityChoice.high,
-                  onTap: () => _cycleLiveViewQuality(ctrl, settings),
-                ),
-                const SizedBox(width: 8),
                 _ToolChip(
                   icon: CupertinoIcons.chart_bar_alt_fill,
                   label: '直方图',
@@ -749,12 +735,6 @@ class _MonitorPageState extends State<MonitorPage> {
                         scrollDirection: Axis.horizontal,
                         child: Row(
                           children: [
-                            _GlassToolToggle(
-                              label: settings.liveViewQuality.label,
-                              active: settings.liveViewQuality == LiveViewQualityChoice.high,
-                              onTap: () => _cycleLiveViewQuality(ctrl, settings),
-                            ),
-                            const SizedBox(width: 6),
                             _GlassToolToggle(
                               label: '直方图',
                               active: settings.showHistogram,

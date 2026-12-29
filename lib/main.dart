@@ -40,7 +40,6 @@ class _Z30LinkAppState extends State<Z30LinkApp> {
   Future<void> _initSettings() async {
     await _settings.load();
     _controller.setHost(_settings.cameraHost);
-    unawaited(_controller.applyLiveViewQuality(_settings.liveViewQuality, restartIfRunning: false));
   }
 
   @override

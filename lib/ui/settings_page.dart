@@ -183,43 +183,6 @@ class _SettingsPageState extends State<SettingsPage> {
               _SectionTitle('监视器辅助参数', brightness),
               IosGroupedCard(
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '默认取景画质（0xD1AC）',
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w600,
-                            color: IosPalette.label(brightness),
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        SizedBox(
-                          width: double.infinity,
-                          child: CupertinoSlidingSegmentedControl<LiveViewQualityChoice>(
-                            groupValue: settings.liveViewQuality,
-                            backgroundColor: IosPalette.secondaryFill(brightness),
-                            thumbColor: IosPalette.cardBackground(brightness),
-                            onValueChanged: (value) {
-                              if (value != null) {
-                                settings.setLiveViewQuality(value);
-                                unawaited(ctrl.applyLiveViewQuality(value));
-                              }
-                            },
-                            children: {
-                              LiveViewQualityChoice.smooth: _segText('流畅', brightness),
-                              LiveViewQualityChoice.balanced: _segText('均衡', brightness),
-                              LiveViewQualityChoice.high: _segText('高清', brightness),
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Divider(height: 0.5, indent: 14, color: sepColor),
                   _SwitchRow(
                     title: '竖屏铺满画面（无黑边）',
                     value: settings.fillPortrait,
@@ -503,7 +466,7 @@ class _SettingsPageState extends State<SettingsPage> {
               const SizedBox(height: 18),
               Center(
                 child: Text(
-                  'Z30 Link v0.3 · 尼康 Z30 无线监视与传图',
+                  'Z30 Link v0.4 · 尼康 Z30 无线监视与传图',
                   style: TextStyle(
                     fontSize: 12,
                     color: IosPalette.secondaryLabel(brightness),

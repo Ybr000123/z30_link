@@ -2,7 +2,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:z30_link/models/app_settings.dart';
 import 'package:z30_link/ptpip/nikon_z30_controller.dart';
 import 'package:z30_link/ptpip/ptpip_codec.dart';
 import 'package:z30_link/ptpip/ptpip_constants.dart';
@@ -25,6 +24,7 @@ class MockNikonZ30Server {
   final List<Socket> _sockets = [];
   int currentIso = 400;
   int currentLiveViewSize = 2;
+  int currentLiveViewCompression = 0;
   final Uint8List fakeJpeg = _makeFakeJpeg(64);
   final Uint8List fakeLargeThumb = _makeFakeJpeg(512);
   final Uint8List fakePhotoData = Uint8List.fromList(
@@ -103,6 +103,9 @@ class MockNikonZ30Server {
               _sendResponse(socket, PtpResponseCode.ok, pendingOutTx == 0 ? txId : pendingOutTx);
             } else if (prop == PtpPropCode.nikonLiveViewImageSize) {
               currentLiveViewSize = dr.readUint8();
+              _sendResponse(socket, PtpResponseCode.ok, pendingOutTx == 0 ? txId : pendingOutTx);
+            } else if (prop == PtpPropCode.nikonLiveViewImageCompression) {
+              currentLiveViewCompression = dr.readUint8();
               _sendResponse(socket, PtpResponseCode.ok, pendingOutTx == 0 ? txId : pendingOutTx);
             }
           }
@@ -292,6 +295,21 @@ class MockNikonZ30Server {
           _sendDataAndOk(socket, txId, w.toBytes());
           return;
         }
+        if (prop == PtpPropCode.nikonLiveViewImageCompression) {
+          final w = PtpWriter()
+            ..writeUint16(PtpPropCode.nikonLiveViewImageCompression)
+            ..writeUint16(PtpDataType.uint8)
+            ..writeUint8(1)
+            ..writeUint8(0)
+            ..writeUint8(currentLiveViewCompression)
+            ..writeUint8(2) // enum
+            ..writeUint16(3)
+            ..writeUint8(0)
+            ..writeUint8(1)
+            ..writeUint8(2);
+          _sendDataAndOk(socket, txId, w.toBytes());
+          return;
+        }
         _sendResponse(socket, PtpResponseCode.devicePropNotSupported, txId);
         return;
 
@@ -379,7 +397,7 @@ void main() {
       expect(PtpipCodec.formatWhiteBalance(0x0002), '自动');
     });
 
-    test('extracts JPEG from Z30 1024-byte LiveView header', () {
+    test('extracts JPEG from Z30 1024-byte LiveView header and supports hintOffset fast path', () {
       final jpeg = _makeFakeJpeg(32);
       final packet = BytesBuilder()
         ..add(List<int>.filled(1024, 0x11))
@@ -388,6 +406,11 @@ void main() {
       expect(frame, isNotNull);
       expect(frame!.headerLength, 1024);
       expect(frame.jpegBytes, equals(jpeg));
+
+      final fast = PtpipCodec.extractLiveViewJpeg(packet.toBytes(), hintOffset: 1024);
+      expect(fast, isNotNull);
+      expect(fast!.headerLength, 1024);
+      expect(fast.jpegBytes, equals(jpeg));
     });
 
     test('round-trips DevicePropDesc with enum values', () {
@@ -489,12 +512,11 @@ void main() {
       expect(controller.isRecording, isFalse);
       expect(server.movieStopped, isTrue);
 
-      // Probe & switch LiveView image size (0xD1AC)
+      // Verify LiveView size (0xD1AC) and compression (0xD1BC) were both auto-maximized
       expect(controller.supportedLiveViewSizes, [1, 2, 3]);
-      expect(server.currentLiveViewSize, 3); // defaults to high=3
-      final switched = await controller.applyLiveViewQuality(LiveViewQualityChoice.smooth);
-      expect(switched, isTrue);
-      expect(server.currentLiveViewSize, 1);
+      expect(server.currentLiveViewSize, 3);
+      expect(controller.supportedLiveViewCompressions, [0, 1, 2]);
+      expect(server.currentLiveViewCompression, 2);
 
       // Pause LiveView for gallery, load gallery, test 2MP fast preview & full download
       await controller.setLiveViewPausedForGallery(true);
