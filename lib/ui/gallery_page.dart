@@ -36,22 +36,33 @@ class _GalleryPageState extends State<GalleryPage> {
     return all.where((e) => e.kind == kind).toList();
   }
 
-  Future<void> _downloadAndSave(List<PhotoItem> items, {bool shareOnly = false}) async {
+  Future<void> _downloadAndSave(
+    List<PhotoItem> items, {
+    bool fastPreview = false,
+    bool shareOnly = false,
+  }) async {
     if (items.isEmpty || widget.controller.isDownloading) return;
 
     final downloadedFiles = <File>[];
+    var savedToAlbum = 0;
     for (final item in items) {
-      final file = await widget.controller.downloadMediaToFile(item);
+      final file = fastPreview
+          ? await widget.controller.downloadFastPreviewToFile(item)
+          : await widget.controller.downloadMediaToFile(item);
       if (file == null) continue;
       downloadedFiles.add(file);
 
-      if (!shareOnly && (item.kind == MediaKind.jpeg || item.kind == MediaKind.video)) {
+      final isJpgOut = file.path.toLowerCase().endsWith('.jpg') ||
+          file.path.toLowerCase().endsWith('.jpeg');
+      final isVideoOut = item.kind == MediaKind.video && !fastPreview;
+      if (!shareOnly && (isJpgOut || isVideoOut)) {
         try {
-          if (item.kind == MediaKind.video) {
+          if (isVideoOut) {
             await Gal.putVideo(file.path, album: 'Nikon Z30');
           } else {
             await Gal.putImage(file.path, album: 'Nikon Z30');
           }
+          savedToAlbum++;
         } catch (e) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
@@ -64,18 +75,25 @@ class _GalleryPageState extends State<GalleryPage> {
 
     if (!mounted || downloadedFiles.isEmpty) return;
 
-    if (shareOnly || items.any((e) => e.kind == MediaKind.raw || e.kind == MediaKind.other)) {
+    final needsShareSheet = shareOnly ||
+        (!fastPreview &&
+            items.any((e) => e.kind == MediaKind.raw || e.kind == MediaKind.other));
+    if (needsShareSheet) {
       await SharePlus.instance.share(
         ShareParams(
           files: downloadedFiles.map((f) => XFile(f.path)).toList(),
           text: '来自尼康 Z30',
         ),
       );
-    } else {
+    } else if (savedToAlbum > 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          content: Text('已保存 ${downloadedFiles.length} 个文件到 iPhone 相册「Nikon Z30」'),
+          content: Text(
+            fastPreview
+                ? '⚡ 已秒传 $savedToAlbum 张 (2MP) 到相册「Nikon Z30」'
+                : '已保存 $savedToAlbum 个原图文件到相册「Nikon Z30」',
+          ),
           backgroundColor: IosPalette.iosGreen,
         ),
       );
@@ -150,7 +168,7 @@ class _GalleryPageState extends State<GalleryPage> {
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    if (item.kind == MediaKind.jpeg || item.kind == MediaKind.video)
+                    if (item.kind == MediaKind.jpeg || item.kind == MediaKind.raw)
                       Expanded(
                         child: CupertinoButton(
                           padding: const EdgeInsets.symmetric(vertical: 12),
@@ -158,43 +176,55 @@ class _GalleryPageState extends State<GalleryPage> {
                           borderRadius: BorderRadius.circular(12),
                           onPressed: () {
                             Navigator.of(ctx).pop();
-                            unawaited(_downloadAndSave([item]));
+                            unawaited(_downloadAndSave([item], fastPreview: true));
                           },
                           child: const Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Icon(CupertinoIcons.arrow_down_to_line, color: Colors.black, size: 17),
-                              SizedBox(width: 6),
+                              Icon(CupertinoIcons.bolt_fill, color: Colors.black, size: 17),
+                              SizedBox(width: 4),
                               Text(
-                                '存入系统相册',
-                                style: TextStyle(color: Colors.black, fontWeight: FontWeight.w600, fontSize: 14),
+                                '极速秒传 2MP',
+                                style: TextStyle(color: Colors.black, fontWeight: FontWeight.w700, fontSize: 13.5),
                               ),
                             ],
                           ),
                         ),
                       ),
-                    if (item.kind == MediaKind.jpeg || item.kind == MediaKind.video)
+                    if (item.kind == MediaKind.jpeg || item.kind == MediaKind.raw)
                       const SizedBox(width: 10),
                     Expanded(
                       child: CupertinoButton(
                         padding: const EdgeInsets.symmetric(vertical: 12),
-                        color: IosPalette.secondaryFill(brightness),
+                        color: item.kind == MediaKind.video
+                            ? accent
+                            : IosPalette.secondaryFill(brightness),
                         borderRadius: BorderRadius.circular(12),
                         onPressed: () {
                           Navigator.of(ctx).pop();
-                          unawaited(_downloadAndSave([item], shareOnly: true));
+                          unawaited(_downloadAndSave([item], fastPreview: false));
                         },
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            Icon(CupertinoIcons.share, color: IosPalette.label(brightness), size: 17),
-                            const SizedBox(width: 6),
+                            Icon(
+                              CupertinoIcons.arrow_down_to_line,
+                              color: item.kind == MediaKind.video
+                                  ? Colors.black
+                                  : IosPalette.label(brightness),
+                              size: 16,
+                            ),
+                            const SizedBox(width: 5),
                             Text(
-                              item.kind == MediaKind.raw ? '下载存文件' : '分享原文件',
+                              item.kind == MediaKind.raw
+                                  ? '下载原图 RAW'
+                                  : (item.kind == MediaKind.video ? '保存视频' : '下载原图'),
                               style: TextStyle(
-                                color: IosPalette.label(brightness),
+                                color: item.kind == MediaKind.video
+                                    ? Colors.black
+                                    : IosPalette.label(brightness),
                                 fontWeight: FontWeight.w600,
-                                fontSize: 14,
+                                fontSize: 13.5,
                               ),
                             ),
                           ],
@@ -443,24 +473,46 @@ class _GalleryPageState extends State<GalleryPage> {
                       ),
                     ),
                   ),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: CupertinoButton(
-                      color: accent,
-                      borderRadius: BorderRadius.circular(12),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      onPressed: ctrl.isDownloading
-                          ? null
-                          : () => unawaited(_downloadAndSave(selectedItems)),
-                      child: Text(
-                        '批量高速下载 (${selectedItems.length})',
-                        style: const TextStyle(
-                          color: Colors.black,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 15,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: CupertinoButton(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(12),
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          onPressed: ctrl.isDownloading
+                              ? null
+                              : () => unawaited(_downloadAndSave(selectedItems, fastPreview: true)),
+                          child: Text(
+                            '⚡ 秒传 2MP (${selectedItems.length})',
+                            style: const TextStyle(
+                              color: Colors.black,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: CupertinoButton(
+                          color: IosPalette.secondaryFill(brightness),
+                          borderRadius: BorderRadius.circular(12),
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          onPressed: ctrl.isDownloading
+                              ? null
+                              : () => unawaited(_downloadAndSave(selectedItems, fastPreview: false)),
+                          child: Text(
+                            '下载原图 (${selectedItems.length})',
+                            style: TextStyle(
+                              color: IosPalette.label(brightness),
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
             ],

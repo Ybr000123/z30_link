@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:z30_link/models/app_settings.dart';
 import 'package:z30_link/ptpip/nikon_z30_controller.dart';
 import 'package:z30_link/ptpip/ptpip_codec.dart';
 import 'package:z30_link/ptpip/ptpip_constants.dart';
@@ -23,7 +24,9 @@ class MockNikonZ30Server {
 
   final List<Socket> _sockets = [];
   int currentIso = 400;
+  int currentLiveViewSize = 2;
   final Uint8List fakeJpeg = _makeFakeJpeg(64);
+  final Uint8List fakeLargeThumb = _makeFakeJpeg(512);
   final Uint8List fakePhotoData = Uint8List.fromList(
     List<int>.generate(1200 * 1024, (i) => i & 0xFF), // 1.2 MB -> triggers 3 partial chunks
   );
@@ -92,12 +95,16 @@ class MockNikonZ30Server {
           final r = PtpReader(payload);
           final txId = r.readUint32();
           outData.add(r.readBytes(r.remaining));
-          if (pendingOutOp == PtpOpCode.setDevicePropValue &&
-              pendingOutParams.isNotEmpty &&
-              pendingOutParams.first == PtpPropCode.exposureIndex) {
+          if (pendingOutOp == PtpOpCode.setDevicePropValue && pendingOutParams.isNotEmpty) {
+            final prop = pendingOutParams.first;
             final dr = PtpReader(outData.toBytes());
-            currentIso = dr.readUint16();
-            _sendResponse(socket, PtpResponseCode.ok, pendingOutTx == 0 ? txId : pendingOutTx);
+            if (prop == PtpPropCode.exposureIndex) {
+              currentIso = dr.readUint16();
+              _sendResponse(socket, PtpResponseCode.ok, pendingOutTx == 0 ? txId : pendingOutTx);
+            } else if (prop == PtpPropCode.nikonLiveViewImageSize) {
+              currentLiveViewSize = dr.readUint8();
+              _sendResponse(socket, PtpResponseCode.ok, pendingOutTx == 0 ? txId : pendingOutTx);
+            }
           }
           pendingOutOp = null;
         } else if (type == PtpipPacketType.cmdRequest) {
@@ -270,6 +277,21 @@ class MockNikonZ30Server {
           _sendDataAndOk(socket, txId, w.toBytes());
           return;
         }
+        if (prop == PtpPropCode.nikonLiveViewImageSize) {
+          final w = PtpWriter()
+            ..writeUint16(PtpPropCode.nikonLiveViewImageSize)
+            ..writeUint16(PtpDataType.uint8)
+            ..writeUint8(1)
+            ..writeUint8(2)
+            ..writeUint8(currentLiveViewSize)
+            ..writeUint8(2) // enum
+            ..writeUint16(3)
+            ..writeUint8(1)
+            ..writeUint8(2)
+            ..writeUint8(3);
+          _sendDataAndOk(socket, txId, w.toBytes());
+          return;
+        }
         _sendResponse(socket, PtpResponseCode.devicePropNotSupported, txId);
         return;
 
@@ -311,6 +333,10 @@ class MockNikonZ30Server {
 
       case PtpOpCode.getThumb:
         _sendDataAndOk(socket, txId, fakeJpeg);
+        return;
+
+      case PtpOpCode.nikonGetLargeThumb:
+        _sendDataAndOk(socket, txId, fakeLargeThumb);
         return;
 
       case PtpOpCode.getObject:
@@ -463,7 +489,14 @@ void main() {
       expect(controller.isRecording, isFalse);
       expect(server.movieStopped, isTrue);
 
-      // Pause LiveView for gallery, load gallery, download chunked file
+      // Probe & switch LiveView image size (0xD1AC)
+      expect(controller.supportedLiveViewSizes, [1, 2, 3]);
+      expect(server.currentLiveViewSize, 3); // defaults to high=3
+      final switched = await controller.applyLiveViewQuality(LiveViewQualityChoice.smooth);
+      expect(switched, isTrue);
+      expect(server.currentLiveViewSize, 1);
+
+      // Pause LiveView for gallery, load gallery, test 2MP fast preview & full download
       await controller.setLiveViewPausedForGallery(true);
       await controller.loadGallery();
       expect(controller.photos.length, 1);
@@ -473,6 +506,12 @@ void main() {
       // Wait for thumbnail
       await Future<void>.delayed(const Duration(milliseconds: 120));
       expect(controller.photos.first.thumbnail, equals(server.fakeJpeg));
+
+      // Fast 2MP preview via Nikon GetLargeThumb (0x90C4)
+      final fastFile = await controller.downloadFastPreviewToFile(photo);
+      expect(fastFile, isNotNull);
+      expect(fastFile!.path.endsWith('_2MP.jpg'), isTrue);
+      expect(await fastFile.readAsBytes(), equals(server.fakeLargeThumb));
 
       final file = await controller.downloadMediaToFile(photo);
       expect(file, isNotNull);

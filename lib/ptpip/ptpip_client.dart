@@ -169,16 +169,62 @@ class _QueuedCommand {
 }
 
 class _ActiveTransaction {
+  static const int _maxPreallocBytes = 4 * 1024 * 1024; // 4 MB cap for LiveView/control datasets
+
   final int transactionId;
   final Completer<PtpResponse> completer = Completer<PtpResponse>();
   final void Function(Uint8List chunk)? onDataChunk;
   final BytesBuilder dataBuilder = BytesBuilder(copy: false);
+  Uint8List? _prealloc;
+  int _preallocOffset = 0;
   int totalDataLength = 0;
 
   _ActiveTransaction({
     required this.transactionId,
     this.onDataChunk,
   });
+
+  void prepareSize(int length) {
+    totalDataLength = length;
+    if (onDataChunk == null && length > 0 && length <= _maxPreallocBytes) {
+      _prealloc = Uint8List(length);
+      _preallocOffset = 0;
+    }
+  }
+
+  void appendChunk(Uint8List chunk) {
+    if (chunk.isEmpty) return;
+    final sink = onDataChunk;
+    if (sink != null) {
+      sink(chunk);
+      return;
+    }
+    final buf = _prealloc;
+    if (buf != null && _preallocOffset + chunk.length <= buf.length) {
+      buf.setRange(_preallocOffset, _preallocOffset + chunk.length, chunk);
+      _preallocOffset += chunk.length;
+    } else {
+      if (buf != null) {
+        if (_preallocOffset > 0) {
+          dataBuilder.add(Uint8List.sublistView(buf, 0, _preallocOffset));
+        }
+        _prealloc = null;
+      }
+      dataBuilder.add(chunk);
+    }
+  }
+
+  Uint8List takeData() {
+    if (onDataChunk != null) return Uint8List(0);
+    final buf = _prealloc;
+    if (buf != null) {
+      _prealloc = null;
+      return _preallocOffset == buf.length
+          ? buf
+          : Uint8List.sublistView(buf, 0, _preallocOffset);
+    }
+    return dataBuilder.takeBytes();
+  }
 }
 
 /// Pure Dart PTP/IP dual-channel client with priority command serialization
@@ -418,7 +464,7 @@ class PtpipClient {
           final txId = r.readUint32();
           final totalLen = r.readUint64();
           if (txId == tx.transactionId) {
-            tx.totalDataLength = totalLen;
+            tx.prepareSize(totalLen);
           }
         }
         return;
@@ -435,9 +481,7 @@ class PtpipClient {
           }
           if (txId == tx.transactionId || txId == 0) {
             _activeTx = null;
-            final data = tx.onDataChunk != null
-                ? Uint8List(0)
-                : tx.dataBuilder.takeBytes();
+            final data = tx.takeData();
             if (!tx.completer.isCompleted) {
               tx.completer.complete(
                 PtpResponse(
@@ -462,13 +506,7 @@ class PtpipClient {
     final tx = _activeTx;
     if (tx == null) return;
     if (txId != tx.transactionId && txId != 0) return;
-    if (chunk.isEmpty) return;
-    final sink = tx.onDataChunk;
-    if (sink != null) {
-      sink(chunk);
-    } else {
-      tx.dataBuilder.add(chunk);
-    }
+    tx.appendChunk(chunk);
   }
 
   void _handleEvtPacket(int type, Uint8List payload) {

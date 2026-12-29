@@ -1,7 +1,9 @@
 import 'dart:ui';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:z30_link/main.dart';
+import 'package:z30_link/ui/settings_page.dart';
 
 void main() {
   testWidgets('Z30 Link v0.2 portrait layout hides IP and collapses diagnostics in Settings', (
@@ -37,7 +39,16 @@ void main() {
     expect(find.text('夜晚'), findsOneWidget);
     expect(find.text('相机 IP 地址'), findsOneWidget);
 
-    // Diagnostics log is present but collapsed by default
+    // Diagnostics log is present (below the fold) and collapsed by default
+    final settingsScrollable = find.descendant(
+      of: find.byType(SettingsPage),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(
+      find.text('诊断日志'),
+      200,
+      scrollable: settingsScrollable.first,
+    );
     expect(find.text('诊断日志'), findsOneWidget);
     expect(find.text('暂无日志'), findsNothing);
   });

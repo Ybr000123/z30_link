@@ -20,6 +20,7 @@ class LiveViewCanvas extends StatefulWidget {
   final (double r, double g, double b) peakingColorRgb;
   final bool computeHistogram;
   final ValueChanged<HistogramData>? onHistogramUpdated;
+  final void Function(int width, int height)? onImageSizeChanged;
   final void Function(double nx, double ny)? onTapFocusNormalized;
 
   const LiveViewCanvas({
@@ -34,6 +35,7 @@ class LiveViewCanvas extends StatefulWidget {
     required this.peakingColorRgb,
     required this.computeHistogram,
     this.onHistogramUpdated,
+    this.onImageSizeChanged,
     this.onTapFocusNormalized,
   });
 
@@ -127,7 +129,11 @@ class _LiveViewCanvasState extends State<LiveViewCanvas>
         }
 
         final old = _currentImage;
-        _currentImage = frame.image;
+        final newImg = frame.image;
+        _currentImage = newImg;
+        if (old == null || old.width != newImg.width || old.height != newImg.height) {
+          widget.onImageSizeChanged?.call(newImg.width, newImg.height);
+        }
         setState(() {});
         old?.dispose();
 

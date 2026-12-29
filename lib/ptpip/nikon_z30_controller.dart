@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../models/app_settings.dart';
 import '../models/camera_models.dart';
 import 'ptpip_client.dart';
 import 'ptpip_codec.dart';
@@ -15,7 +16,7 @@ class NikonZ30Controller extends ChangeNotifier {
   static const int _maxLogs = 500;
   static const int _downloadChunkSize = 2 * 1024 * 1024; // 2 MB fallback chunk
   static const int _galleryPageSize = 40;
-  static const int _writeBufferThreshold = 64 * 1024; // 64 KB write buffer
+  static const int _writeBufferThreshold = 128 * 1024; // 128 KB write buffer
 
   static const List<({int code, String name})> _trackedProps = [
     (code: PtpPropCode.fNumber, name: '光圈'),
@@ -39,15 +40,21 @@ class NikonZ30Controller extends ChangeNotifier {
   int? _batteryLevel;
   final Map<int, CameraParamInfo> _params = {};
 
-  // Live View state
+  // Live View state (frame bytes use a dedicated ValueNotifier so only the canvas rebuilds)
+  final ValueNotifier<Uint8List?> liveViewFrameNotifier = ValueNotifier<Uint8List?>(null);
   bool _liveViewEnabled = false;
   bool _liveViewPausedForGallery = false;
   bool _liveViewLoopRunning = false;
-  Uint8List? _currentFrame;
   int _liveViewHeaderLen = 0;
+  int _liveViewWidth = 0;
+  int _liveViewHeight = 0;
   int _frameCount = 0;
   DateTime _fpsWindowStart = DateTime.now();
   double _liveViewFps = 0.0;
+  List<int> _supportedLiveViewSizes = const [];
+  int? _liveViewSizeDataType;
+  int? _currentLiveViewSizeValue;
+  LiveViewQualityChoice _preferredLiveViewQuality = LiveViewQualityChoice.high;
 
   // Movie recording state
   bool _isRecording = false;
@@ -97,9 +104,21 @@ class NikonZ30Controller extends ChangeNotifier {
 
   bool get liveViewEnabled => _liveViewEnabled;
   bool get liveViewPausedForGallery => _liveViewPausedForGallery;
-  Uint8List? get currentFrame => _currentFrame;
+  Uint8List? get currentFrame => liveViewFrameNotifier.value;
   double get liveViewFps => _liveViewFps;
   int get liveViewHeaderLen => _liveViewHeaderLen;
+  int get liveViewWidth => _liveViewWidth;
+  int get liveViewHeight => _liveViewHeight;
+  List<int> get supportedLiveViewSizes => List.unmodifiable(_supportedLiveViewSizes);
+  int? get currentLiveViewSizeValue => _currentLiveViewSizeValue;
+  LiveViewQualityChoice get preferredLiveViewQuality => _preferredLiveViewQuality;
+
+  void updateDecodedLiveViewSize(int width, int height) {
+    if (width == _liveViewWidth && height == _liveViewHeight) return;
+    _liveViewWidth = width;
+    _liveViewHeight = height;
+    notifyListeners();
+  }
 
   bool get isRecording => _isRecording;
   Duration get recordingDuration => _recordingDuration;
@@ -213,11 +232,13 @@ class NikonZ30Controller extends ChangeNotifier {
       _statusMessage = '已连接 ${cameraName ?? _host}';
       notifyListeners();
 
-      // Load initial camera parameters
+      // Load initial camera parameters & probe LiveView size options
       await refreshParameters();
+      await _probeLiveViewImageSizes();
 
       // Automatically start Live View when connected
       if (!_liveViewPausedForGallery) {
+        await applyLiveViewQuality(_preferredLiveViewQuality, restartIfRunning: false);
         await startLiveView();
       }
     } catch (e) {
@@ -526,6 +547,84 @@ class NikonZ30Controller extends ChangeNotifier {
     unawaited(_liveViewLoop());
   }
 
+  Future<void> _probeLiveViewImageSizes() async {
+    if (!_client.isConnected) return;
+    try {
+      final resp = await _client.sendCommand(
+        PtpOpCode.getDevicePropDesc,
+        params: const [PtpPropCode.nikonLiveViewImageSize],
+        priority: CommandPriority.high,
+        timeout: const Duration(seconds: 4),
+      );
+      if (!resp.isOk || resp.data.isEmpty) return;
+      final parsed = PtpipCodec.parseDevicePropDesc(resp.data);
+      _liveViewSizeDataType = parsed.dataType;
+      _currentLiveViewSizeValue = parsed.currentValue is int ? parsed.currentValue as int : null;
+      _supportedLiveViewSizes = parsed.enumValues.whereType<int>().toList()..sort();
+      _addLog(
+        LogLevel.info,
+        'LiveView 分辨率档位: current=$_currentLiveViewSizeValue supported=$_supportedLiveViewSizes',
+      );
+      notifyListeners();
+    } catch (e) {
+      _addLog(LogLevel.warn, '探测 LiveView 分辨率档位失败: $e');
+    }
+  }
+
+  Future<bool> applyLiveViewQuality(
+    LiveViewQualityChoice choice, {
+    bool restartIfRunning = true,
+  }) async {
+    _preferredLiveViewQuality = choice;
+    if (!_client.isConnected) {
+      notifyListeners();
+      return false;
+    }
+
+    var target = choice.ptpValue;
+    if (_supportedLiveViewSizes.isNotEmpty && !_supportedLiveViewSizes.contains(target)) {
+      target = _supportedLiveViewSizes.reduce(
+        (a, b) => (a - target).abs() <= (b - target).abs() ? a : b,
+      );
+    }
+
+    final dataType = _liveViewSizeDataType ?? PtpDataType.uint8;
+    final wasRunning = _liveViewEnabled && restartIfRunning;
+    if (wasRunning) {
+      await stopLiveView(sendCommand: true);
+    }
+
+    try {
+      final writer = PtpWriter()..writeTypedValue(dataType, target);
+      final resp = await _client.sendCommand(
+        PtpOpCode.setDevicePropValue,
+        params: const [PtpPropCode.nikonLiveViewImageSize],
+        dataOut: writer.toBytes(),
+        priority: CommandPriority.high,
+        timeout: const Duration(seconds: 4),
+        verboseLog: true,
+      );
+      if (resp.isOk) {
+        _currentLiveViewSizeValue = target;
+        _addLog(LogLevel.info, '已切换 LiveView 画质: ${choice.label} (0xD1AC=$target)');
+      } else {
+        _addLog(
+          LogLevel.warn,
+          '设置 LiveView 画质返回 ${PtpResponseCode.describe(resp.responseCode)}',
+        );
+      }
+      return resp.isOk;
+    } catch (e) {
+      _addLog(LogLevel.warn, '设置 LiveView 画质异常: $e');
+      return false;
+    } finally {
+      if (wasRunning && _client.isConnected && !_liveViewPausedForGallery) {
+        await startLiveView();
+      }
+      notifyListeners();
+    }
+  }
+
   Future<void> _liveViewLoop() async {
     var consecutiveErrors = 0;
     try {
@@ -549,7 +648,8 @@ class NikonZ30Controller extends ChangeNotifier {
                   'LiveView 帧头=${frame.headerLength}B，JPEG=${frame.jpegBytes.length}B',
                 );
               }
-              _currentFrame = frame.jpegBytes;
+              // Only repaint LiveViewCanvas on every frame; notify outer UI once per second for FPS
+              liveViewFrameNotifier.value = frame.jpegBytes;
               _frameCount++;
               final elapsedMs =
                   DateTime.now().difference(_fpsWindowStart).inMilliseconds;
@@ -557,11 +657,12 @@ class NikonZ30Controller extends ChangeNotifier {
                 _liveViewFps = _frameCount * 1000.0 / elapsedMs;
                 _frameCount = 0;
                 _fpsWindowStart = DateTime.now();
+                notifyListeners();
               }
               consecutiveErrors = 0;
-              notifyListeners();
             }
-            await Future<void>.delayed(const Duration(milliseconds: 1));
+            // Yield microtask instead of Timer(1ms) which iOS aligns to 8-16ms
+            await Future<void>.value();
           } else {
             consecutiveErrors++;
             if (resp.responseCode == PtpResponseCode.nikonNotLiveView) {
@@ -1020,10 +1121,93 @@ class NikonZ30Controller extends ChangeNotifier {
     }
   }
 
+  /// Fetches Nikon's embedded ~2MP high-res JPEG preview via `GetLargeThumb (0x90C4)`.
+  /// Transfers in ~0.3-0.5s even over 2.4GHz Wi-Fi and works for both JPG and NEF RAW.
+  /// Automatically falls back to full `downloadMediaToFile` for videos or unsupported firmware.
+  Future<File?> downloadFastPreviewToFile(PhotoItem item) async {
+    if (!_client.isConnected) return null;
+    if (item.kind == MediaKind.video || item.kind == MediaKind.other) {
+      return downloadMediaToFile(item);
+    }
+
+    _isDownloading = true;
+    _downloadProgress = 0.0;
+    _downloadSpeedMBps = 0.0;
+    _downloadStatus = '正在极速提取 ${item.filename} (2MP)...';
+    notifyListeners();
+
+    final prevThumbCancelled = _thumbLoadCancelled;
+    _thumbLoadCancelled = true;
+    final startedAt = DateTime.now();
+
+    try {
+      final resp = await _client.sendCommand(
+        PtpOpCode.nikonGetLargeThumb,
+        params: [item.handle],
+        priority: CommandPriority.low,
+        timeout: const Duration(seconds: 15),
+        verboseLog: true,
+      );
+
+      if (!resp.isOk || resp.data.length < 16) {
+        _addLog(
+          LogLevel.warn,
+          'GetLargeThumb 不可用 (${PtpResponseCode.describe(resp.responseCode)})，自动回退下载原图',
+        );
+        _isDownloading = false;
+        _thumbLoadCancelled = prevThumbCancelled;
+        notifyListeners();
+        return await downloadMediaToFile(item);
+      }
+
+      final dir = _tempDirProvider != null
+          ? await _tempDirProvider()
+          : await getTemporaryDirectory();
+      final saveDir = Directory('${dir.path}${Platform.pathSeparator}z30_downloads');
+      if (!saveDir.existsSync()) {
+        saveDir.createSync(recursive: true);
+      }
+
+      final dotIdx = item.filename.lastIndexOf('.');
+      final stem = dotIdx > 0 ? item.filename.substring(0, dotIdx) : item.filename;
+      final outFile = File('${saveDir.path}${Platform.pathSeparator}${stem}_2MP.jpg');
+      await outFile.writeAsBytes(resp.data, flush: true);
+
+      final elapsedSec =
+          DateTime.now().difference(startedAt).inMilliseconds / 1000.0;
+      final avgSpeed = elapsedSec > 0.02
+          ? (resp.data.length / (1024 * 1024)) / elapsedSec
+          : 0.0;
+      _downloadSpeedMBps = avgSpeed;
+      _downloadProgress = 1.0;
+      _downloadStatus =
+          '${item.filename} 秒传完成 (${(resp.data.length / 1024).toStringAsFixed(0)} KB, ${elapsedSec.toStringAsFixed(2)}s)';
+
+      final idx = _photos.indexWhere((e) => e.handle == item.handle);
+      if (idx != -1) {
+        _photos[idx] = _photos[idx].copyWith(
+          isDownloaded: true,
+          localPath: outFile.path,
+        );
+      }
+      _addLog(LogLevel.info, _downloadStatus);
+      return outFile;
+    } catch (e) {
+      _addLog(LogLevel.error, '秒传 ${item.filename} 失败: $e');
+      _downloadStatus = '秒传失败: $e';
+      return null;
+    } finally {
+      _isDownloading = false;
+      _thumbLoadCancelled = prevThumbCancelled;
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
     _stopRecordingTimer();
     _thumbLoadCancelled = true;
+    liveViewFrameNotifier.dispose();
     unawaited(_client.disconnect(silent: true));
     super.dispose();
   }

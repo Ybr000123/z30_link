@@ -238,120 +238,146 @@ class _MonitorPageState extends State<MonitorPage> {
     AppSettings settings, {
     required bool coverMode,
   }) {
-    final frame = ctrl.currentFrame;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        const ColoredBox(color: Colors.black),
-        if (frame != null)
-          LiveViewCanvas(
-            jpegBytes: frame,
-            coverMode: coverMode,
-            showGrid: settings.showGrid,
-            showZebra: settings.showZebra,
-            zebraThreshold: settings.zebraThreshold,
-            showPeaking: settings.showPeaking,
-            peakingThreshold: settings.peakingThreshold,
-            peakingColorRgb: settings.peakingColor.rgb,
-            computeHistogram: settings.showHistogram,
-            onHistogramUpdated: (hist) {
-              if (mounted) {
-                setState(() => _histogramData = hist);
-              }
-            },
-            onTapFocusNormalized: (nx, ny) {
-              if (!ctrl.isConnected) return;
-              _showFocusIndicator(Offset(nx, ny));
-              unawaited(ctrl.focusAtNormalized(nx, ny));
-            },
-          )
-        else
-          Center(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    ctrl.isConnected ? CupertinoIcons.video_camera : CupertinoIcons.wifi_slash,
-                    size: 42,
-                    color: Colors.white38,
+    return ValueListenableBuilder<Uint8List?>(
+      valueListenable: ctrl.liveViewFrameNotifier,
+      builder: (context, frame, _) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            const ColoredBox(color: Colors.black),
+            if (frame != null)
+              LiveViewCanvas(
+                jpegBytes: frame,
+                coverMode: coverMode,
+                showGrid: settings.showGrid,
+                showZebra: settings.showZebra,
+                zebraThreshold: settings.zebraThreshold,
+                showPeaking: settings.showPeaking,
+                peakingThreshold: settings.peakingThreshold,
+                peakingColorRgb: settings.peakingColor.rgb,
+                computeHistogram: settings.showHistogram,
+                onImageSizeChanged: ctrl.updateDecodedLiveViewSize,
+                onHistogramUpdated: (hist) {
+                  if (mounted) {
+                    setState(() => _histogramData = hist);
+                  }
+                },
+                onTapFocusNormalized: (nx, ny) {
+                  if (!ctrl.isConnected) return;
+                  _showFocusIndicator(Offset(nx, ny));
+                  unawaited(ctrl.focusAtNormalized(nx, ny));
+                },
+              )
+            else
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        ctrl.isConnected ? CupertinoIcons.video_camera : CupertinoIcons.wifi_slash,
+                        size: 42,
+                        color: Colors.white38,
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        ctrl.isConnected
+                            ? (ctrl.liveViewEnabled ? '等待实时取景画面...' : '实时取景已暂停')
+                            : '连上 Z30 热点后点击右上角「连接」',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white60, fontSize: 13.5),
+                      ),
+                      if (ctrl.errorMessage != null) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          ctrl.errorMessage!,
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: IosPalette.iosRed, fontSize: 11.5),
+                        ),
+                      ],
+                    ],
                   ),
-                  const SizedBox(height: 10),
-                  Text(
-                    ctrl.isConnected
-                        ? (ctrl.liveViewEnabled ? '等待实时取景画面...' : '实时取景已暂停')
-                        : '连上 Z30 热点后点击右上角「连接」',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(color: Colors.white60, fontSize: 13.5),
-                  ),
-                  if (ctrl.errorMessage != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      ctrl.errorMessage!,
-                      textAlign: TextAlign.center,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: IosPalette.iosRed, fontSize: 11.5),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        if (_focusBoxNormalized != null)
-          IgnorePointer(
-            child: Align(
-              alignment: Alignment(
-                _focusBoxNormalized!.dx * 2 - 1,
-                _focusBoxNormalized!.dy * 2 - 1,
-              ),
-              child: Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  border: Border.all(color: IosPalette.nikonYellow, width: 2),
-                  borderRadius: BorderRadius.circular(5),
                 ),
               ),
-            ),
-          ),
-        if (ctrl.isRecording)
-          IgnorePointer(
-            child: Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: IosPalette.iosRed, width: 3.5),
-              ),
-            ),
-          ),
-        if (ctrl.isRecording)
-          Positioned(
-            top: 10,
-            left: 10,
-            child: IosGlassPill(
-              tintColor: IosPalette.iosRed.withValues(alpha: 0.85),
-              borderColor: Colors.white.withValues(alpha: 0.25),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(CupertinoIcons.circle_fill, color: Colors.white, size: 9),
-                  const SizedBox(width: 5),
-                  Text(
-                    'REC ${_formatDuration(ctrl.recordingDuration)}',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 11.5,
-                      fontFamily: 'monospace',
+            if (_focusBoxNormalized != null)
+              IgnorePointer(
+                child: Align(
+                  alignment: Alignment(
+                    _focusBoxNormalized!.dx * 2 - 1,
+                    _focusBoxNormalized!.dy * 2 - 1,
+                  ),
+                  child: Container(
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: IosPalette.nikonYellow, width: 2),
+                      borderRadius: BorderRadius.circular(5),
                     ),
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
-      ],
+            if (ctrl.isRecording)
+              IgnorePointer(
+                child: Container(
+                  decoration: BoxDecoration(
+                    border: Border.all(color: IosPalette.iosRed, width: 3.5),
+                  ),
+                ),
+              ),
+            if (ctrl.isRecording)
+              Positioned(
+                top: 10,
+                left: 10,
+                child: IosGlassPill(
+                  tintColor: IosPalette.iosRed.withValues(alpha: 0.85),
+                  borderColor: Colors.white.withValues(alpha: 0.25),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(CupertinoIcons.circle_fill, color: Colors.white, size: 9),
+                      const SizedBox(width: 5),
+                      Text(
+                        'REC ${_formatDuration(ctrl.recordingDuration)}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 11.5,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
+  }
+
+  String _liveViewStatusSubtitle(NikonZ30Controller ctrl) {
+    final parts = <String>[];
+    if (ctrl.liveViewWidth > 0 && ctrl.liveViewHeight > 0) {
+      parts.add('${ctrl.liveViewWidth}×${ctrl.liveViewHeight}');
+    }
+    if (ctrl.liveViewFps > 0) {
+      parts.add('${ctrl.liveViewFps.toStringAsFixed(1)} FPS');
+    }
+    if (parts.isEmpty) {
+      return '已连接';
+    }
+    return parts.join(' · ');
+  }
+
+  void _cycleLiveViewQuality(NikonZ30Controller ctrl, AppSettings settings) {
+    final next = settings.liveViewQuality.next;
+    settings.setLiveViewQuality(next);
+    unawaited(ctrl.applyLiveViewQuality(next));
+    _toast('取景画质已切换为「${next.label}」');
   }
 
   Widget _buildPortraitLayout(NikonZ30Controller ctrl, AppSettings settings) {
@@ -398,7 +424,7 @@ class _MonitorPageState extends State<MonitorPage> {
                       ),
                       Text(
                         isConn
-                            ? '${ctrl.liveViewFps > 0 ? '${ctrl.liveViewFps.toStringAsFixed(1)} FPS' : '已连接'}${ctrl.batteryLevel != null ? ' · 电量 ${ctrl.batteryLevel}%' : ''}'
+                            ? _liveViewStatusSubtitle(ctrl)
                             : ctrl.statusMessage,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -534,6 +560,13 @@ class _MonitorPageState extends State<MonitorPage> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               children: [
+                _ToolChip(
+                  icon: CupertinoIcons.gauge,
+                  label: settings.liveViewQuality.label,
+                  active: settings.liveViewQuality == LiveViewQualityChoice.high,
+                  onTap: () => _cycleLiveViewQuality(ctrl, settings),
+                ),
+                const SizedBox(width: 8),
                 _ToolChip(
                   icon: CupertinoIcons.chart_bar_alt_fill,
                   label: '直方图',
@@ -703,7 +736,7 @@ class _MonitorPageState extends State<MonitorPage> {
                           const SizedBox(width: 6),
                           Text(
                             isConn
-                                ? '${ctrl.cameraName ?? 'Z30'} · ${ctrl.liveViewFps.toStringAsFixed(1)} FPS${ctrl.batteryLevel != null ? ' · ${ctrl.batteryLevel}%' : ''}'
+                                ? '${ctrl.cameraName ?? 'Z30'} · ${_liveViewStatusSubtitle(ctrl)}${ctrl.batteryLevel != null ? ' · ${ctrl.batteryLevel}%' : ''}'
                                 : '未连接',
                             style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
                           ),
@@ -716,6 +749,12 @@ class _MonitorPageState extends State<MonitorPage> {
                         scrollDirection: Axis.horizontal,
                         child: Row(
                           children: [
+                            _GlassToolToggle(
+                              label: settings.liveViewQuality.label,
+                              active: settings.liveViewQuality == LiveViewQualityChoice.high,
+                              onTap: () => _cycleLiveViewQuality(ctrl, settings),
+                            ),
+                            const SizedBox(width: 6),
                             _GlassToolToggle(
                               label: '直方图',
                               active: settings.showHistogram,

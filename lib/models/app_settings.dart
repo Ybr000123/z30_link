@@ -6,6 +6,30 @@ enum AppThemeChoice { system, light, dark }
 
 enum PeakingColorChoice { red, yellow, cyan, green }
 
+/// Nikon `LiveViewImageSize (0xD1AC)` presets.
+enum LiveViewQualityChoice { smooth, balanced, high }
+
+extension LiveViewQualityChoiceX on LiveViewQualityChoice {
+  String get label => switch (this) {
+        LiveViewQualityChoice.smooth => '流畅',
+        LiveViewQualityChoice.balanced => '均衡',
+        LiveViewQualityChoice.high => '高清',
+      };
+
+  /// Nikon PTP `0xD1AC` value: 1=QVGA, 2=VGA, 3=XGA.
+  int get ptpValue => switch (this) {
+        LiveViewQualityChoice.smooth => 1,
+        LiveViewQualityChoice.balanced => 2,
+        LiveViewQualityChoice.high => 3,
+      };
+
+  LiveViewQualityChoice get next => switch (this) {
+        LiveViewQualityChoice.smooth => LiveViewQualityChoice.balanced,
+        LiveViewQualityChoice.balanced => LiveViewQualityChoice.high,
+        LiveViewQualityChoice.high => LiveViewQualityChoice.smooth,
+      };
+}
+
 extension PeakingColorChoiceX on PeakingColorChoice {
   String get label => switch (this) {
         PeakingColorChoice.red => '红',
@@ -42,6 +66,7 @@ class AppSettings extends ChangeNotifier {
   static const String _kShowPeaking = 'show_peaking';
   static const String _kPeakingThreshold = 'peaking_threshold';
   static const String _kPeakingColor = 'peaking_color';
+  static const String _kLiveViewQuality = 'live_view_quality';
 
   SharedPreferences? _prefs;
 
@@ -56,6 +81,7 @@ class AppSettings extends ChangeNotifier {
   bool _showPeaking = false;
   double _peakingThreshold = 0.22;
   PeakingColorChoice _peakingColor = PeakingColorChoice.red;
+  LiveViewQualityChoice _liveViewQuality = LiveViewQualityChoice.high;
 
   AppThemeChoice get themeChoice => _themeChoice;
   String get cameraHost => _cameraHost;
@@ -68,6 +94,7 @@ class AppSettings extends ChangeNotifier {
   bool get showPeaking => _showPeaking;
   double get peakingThreshold => _peakingThreshold;
   PeakingColorChoice get peakingColor => _peakingColor;
+  LiveViewQualityChoice get liveViewQuality => _liveViewQuality;
 
   Future<void> load() async {
     try {
@@ -91,6 +118,12 @@ class AppSettings extends ChangeNotifier {
           peakColorIdx >= 0 &&
           peakColorIdx < PeakingColorChoice.values.length) {
         _peakingColor = PeakingColorChoice.values[peakColorIdx];
+      }
+      final lvQualityIdx = prefs.getInt(_kLiveViewQuality);
+      if (lvQualityIdx != null &&
+          lvQualityIdx >= 0 &&
+          lvQualityIdx < LiveViewQualityChoice.values.length) {
+        _liveViewQuality = LiveViewQualityChoice.values[lvQualityIdx];
       }
       notifyListeners();
     } catch (_) {
@@ -175,6 +208,13 @@ class AppSettings extends ChangeNotifier {
     if (_peakingColor == value) return;
     _peakingColor = value;
     _prefs?.setInt(_kPeakingColor, value.index);
+    notifyListeners();
+  }
+
+  void setLiveViewQuality(LiveViewQualityChoice value) {
+    if (_liveViewQuality == value) return;
+    _liveViewQuality = value;
+    _prefs?.setInt(_kLiveViewQuality, value.index);
     notifyListeners();
   }
 }

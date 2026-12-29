@@ -52,6 +52,7 @@ class PtpOpCode {
 
   // Nikon vendor extensions
   static const int nikonAfDrive = 0x90C1;
+  static const int nikonGetLargeThumb = 0x90C4;
   static const int nikonDeviceReady = 0x90C8;
   static const int nikonStartLiveView = 0x9201;
   static const int nikonEndLiveView = 0x9202;
@@ -79,6 +80,7 @@ class PtpPropCode {
   static const int nikonLiveViewStatus = 0xD1A2;
   static const int nikonLiveViewProhibition = 0xD1A4;
   static const int nikonLiveViewImageSize = 0xD1AC;
+  static const int nikonLiveViewImageCompression = 0xD1BC;
   static const int nikonMovieRecStatus = 0xD1B8;
 }
 
