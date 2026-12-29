@@ -101,9 +101,7 @@ class _PacketStreamParser {
       if (_streamingType != null) {
         final take = avail < _streamingRemaining ? avail : _streamingRemaining;
         if (take > 0) {
-          final slice = Uint8List.fromList(
-            Uint8List.sublistView(_pending, _readOffset, _readOffset + take),
-          );
+          final slice = Uint8List.sublistView(_pending, _readOffset, _readOffset + take);
           _readOffset += take;
           _streamingRemaining -= take;
           final isEnd = _streamingType == PtpipPacketType.endData &&

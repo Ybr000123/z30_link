@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:z30_link/ptpip/nikon_z30_controller.dart';
 import 'package:z30_link/ptpip/ptpip_codec.dart';
 import 'package:z30_link/ptpip/ptpip_constants.dart';
+import 'package:z30_link/ui/widgets/histogram_overlay.dart';
 
 /// Tiny valid JPEG-like header payload for LiveView extraction test.
 Uint8List _makeFakeJpeg(int bodyLen) {
@@ -312,6 +313,10 @@ class MockNikonZ30Server {
         _sendDataAndOk(socket, txId, fakeJpeg);
         return;
 
+      case PtpOpCode.getObject:
+        _sendDataAndOk(socket, txId, fakePhotoData);
+        return;
+
       case PtpOpCode.getPartialObject:
         final offset = params[1];
         final maxLen = params[2];
@@ -375,6 +380,26 @@ void main() {
       expect(parsed.writable, isTrue);
       expect(parsed.currentValue, 800);
       expect(parsed.enumValues, [100, 800]);
+    });
+
+    test('computes histogram accurately for pure white and pure red pixels', () {
+      // 4x4 pure white RGBA image
+      final white = Uint8List.fromList(List<int>.filled(4 * 4 * 4, 255));
+      final wHist = computeHistogramFromRgba(white, 4, 4, stride: 1);
+      expect(wHist.luma.last, closeTo(1.0, 0.001));
+      expect(wHist.r.last, closeTo(1.0, 0.001));
+      expect(wHist.luma.first, 0.0);
+
+      // 4x4 pure red RGBA image (255, 0, 0, 255)
+      final red = Uint8List(4 * 4 * 4);
+      for (var i = 0; i < red.length; i += 4) {
+        red[i] = 255;
+        red[i + 3] = 255;
+      }
+      final rHist = computeHistogramFromRgba(red, 4, 4, stride: 1);
+      expect(rHist.r.last, closeTo(1.0, 0.001));
+      expect(rHist.g.first, closeTo(1.0, 0.001));
+      expect(rHist.b.first, closeTo(1.0, 0.001));
     });
   });
 

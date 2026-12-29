@@ -1,38 +1,91 @@
 import 'dart:async';
 
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/app_settings.dart';
 import '../models/camera_models.dart';
 import '../ptpip/nikon_z30_controller.dart';
+import 'ios_theme.dart';
+import 'widgets/histogram_overlay.dart';
+import 'widgets/live_view_canvas.dart';
 
 class MonitorPage extends StatefulWidget {
   final NikonZ30Controller controller;
+  final AppSettings settings;
+  final bool isFullscreen;
+  final ValueChanged<bool> onFullscreenChanged;
 
-  const MonitorPage({super.key, required this.controller});
+  const MonitorPage({
+    super.key,
+    required this.controller,
+    required this.settings,
+    required this.isFullscreen,
+    required this.onFullscreenChanged,
+  });
 
   @override
   State<MonitorPage> createState() => _MonitorPageState();
 }
 
 class _MonitorPageState extends State<MonitorPage> {
-  static const Color _nikonYellow = Color(0xFFF5B800);
-
-  late final TextEditingController _hostController;
-  bool _showGrid = true;
-  Offset? _focusPointNormalized;
+  Offset? _focusBoxNormalized;
   Timer? _focusHideTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _hostController = TextEditingController(text: widget.controller.host);
-  }
+  HistogramData? _histogramData;
+  bool _landscapeHudVisible = true;
+  bool _lockedLandscape = false;
 
   @override
   void dispose() {
     _focusHideTimer?.cancel();
-    _hostController.dispose();
+    if (_lockedLandscape) {
+      unawaited(
+        SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.portraitUp,
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]),
+      );
+      unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    }
     super.dispose();
+  }
+
+  Future<void> _toggleLandscapeFullscreen(bool enter) async {
+    if (enter) {
+      _lockedLandscape = true;
+      _landscapeHudVisible = true;
+      widget.onFullscreenChanged(true);
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else {
+      _lockedLandscape = false;
+      widget.onFullscreenChanged(false);
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+  }
+
+  void _showFocusIndicator(Offset norm) {
+    _focusHideTimer?.cancel();
+    setState(() {
+      _focusBoxNormalized = norm;
+    });
+    _focusHideTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) {
+        setState(() {
+          _focusBoxNormalized = null;
+        });
+      }
+    });
   }
 
   String _formatDuration(Duration d) {
@@ -41,83 +94,84 @@ class _MonitorPageState extends State<MonitorPage> {
     return '$mm:$ss';
   }
 
-  void _showFocusIndicator(Offset norm) {
-    _focusHideTimer?.cancel();
-    setState(() {
-      _focusPointNormalized = norm;
-    });
-    _focusHideTimer = Timer(const Duration(milliseconds: 1300), () {
-      if (mounted) {
-        setState(() {
-          _focusPointNormalized = null;
-        });
-      }
-    });
-  }
-
   Future<void> _showParamPicker(CameraParamInfo param) async {
+    final brightness = Theme.of(context).brightness;
+    final accent = IosPalette.accent(brightness);
     if (!param.writable) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${param.name} 在当前拍摄模式下为只读')),
-      );
+      _toast('${param.name} 在当前拍摄模式下为只读');
       return;
     }
     if (param.options.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('相机未返回 ${param.name} 的可选列表')),
-      );
+      _toast('相机未返回 ${param.name} 的可选列表');
       return;
     }
 
     final selected = await showModalBottomSheet<Object>(
       context: context,
-      backgroundColor: const Color(0xFF171B22),
+      backgroundColor: IosPalette.cardBackground(brightness),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
         return SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              const SizedBox(height: 8),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: IosPalette.separator(brightness),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
                 child: Row(
                   children: [
                     Text(
                       '调整 ${param.name}',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
+                        color: IosPalette.label(brightness),
                       ),
                     ),
                     const Spacer(),
                     Text(
                       '当前: ${param.displayValue}',
-                      style: const TextStyle(color: _nikonYellow, fontSize: 13),
+                      style: TextStyle(color: accent, fontSize: 13, fontWeight: FontWeight.w600),
                     ),
                   ],
                 ),
               ),
-              const Divider(height: 1, color: Colors.white12),
+              Divider(height: 1, color: IosPalette.separator(brightness).withValues(alpha: 0.5)),
               Flexible(
-                child: ListView.builder(
+                child: ListView.separated(
                   shrinkWrap: true,
                   itemCount: param.options.length,
+                  separatorBuilder: (_, _) => Divider(
+                    height: 0.5,
+                    indent: 18,
+                    color: IosPalette.separator(brightness).withValues(alpha: 0.35),
+                  ),
                   itemBuilder: (_, idx) {
                     final opt = param.options[idx];
                     final isCurrent = opt.value == param.currentValue;
                     return ListTile(
                       dense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 20),
                       title: Text(
                         opt.label,
                         style: TextStyle(
-                          color: isCurrent ? _nikonYellow : Colors.white,
-                          fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+                          color: isCurrent ? accent : IosPalette.label(brightness),
+                          fontWeight: isCurrent ? FontWeight.w600 : FontWeight.normal,
+                          fontSize: 15,
                         ),
                       ),
                       trailing: isCurrent
-                          ? const Icon(Icons.check, color: _nikonYellow, size: 18)
+                          ? Icon(CupertinoIcons.checkmark_alt, color: accent, size: 20)
                           : null,
                       onTap: () => Navigator.of(ctx).pop(opt.value),
                     );
@@ -135,504 +189,800 @@ class _MonitorPageState extends State<MonitorPage> {
     }
   }
 
+  void _toast(String text) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(text),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: Listenable.merge([widget.controller, widget.settings]),
       builder: (context, _) {
         final ctrl = widget.controller;
-        final isConn = ctrl.isConnected;
-        final isBusy = ctrl.phase == ConnectionPhase.connecting ||
-            ctrl.phase == ConnectionPhase.reconnecting;
-
-        return SafeArea(
-          bottom: false,
-          child: Column(
-            children: [
-              _buildConnectionBar(ctrl, isConn, isBusy),
-              Expanded(
-                child: _buildViewport(ctrl),
-              ),
-              _buildParamsStrip(ctrl),
-              _buildControlDeck(ctrl, isConn),
-            ],
-          ),
+        final settings = widget.settings;
+        return OrientationBuilder(
+          builder: (context, orientation) {
+            final isLandscape = orientation == Orientation.landscape || widget.isFullscreen;
+            if (isLandscape) {
+              return _buildLandscapeFullscreen(ctrl, settings);
+            }
+            return _buildPortraitLayout(ctrl, settings);
+          },
         );
       },
     );
   }
 
-  Widget _buildConnectionBar(
-    NikonZ30Controller ctrl,
-    bool isConn,
-    bool isBusy,
-  ) {
-    final dotColor = switch (ctrl.phase) {
-      ConnectionPhase.connected => const Color(0xFF4CAF50),
-      ConnectionPhase.connecting || ConnectionPhase.reconnecting => _nikonYellow,
-      ConnectionPhase.error => const Color(0xFFEF5350),
-      ConnectionPhase.disconnected => Colors.white38,
+  Widget _buildStatusDot(ConnectionPhase phase) {
+    final color = switch (phase) {
+      ConnectionPhase.connected => IosPalette.iosGreen,
+      ConnectionPhase.connecting || ConnectionPhase.reconnecting => IosPalette.nikonYellow,
+      ConnectionPhase.error => IosPalette.iosRed,
+      ConnectionPhase.disconnected => const Color(0xFF8E8E93),
     };
-
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      decoration: const BoxDecoration(
-        color: Color(0xFF14181F),
-        border: Border(bottom: BorderSide(color: Colors.white12)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 9,
-                height: 9,
-                decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: SizedBox(
-                  height: 36,
-                  child: TextField(
-                    controller: _hostController,
-                    enabled: !isConn && !isBusy,
-                    keyboardType: TextInputType.url,
-                    style: const TextStyle(fontSize: 13.5, fontFamily: 'monospace'),
-                    decoration: InputDecoration(
-                      labelText: '相机 IP',
-                      labelStyle: const TextStyle(fontSize: 11, color: Colors.white54),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-                      filled: true,
-                      fillColor: const Color(0xFF0D0F12),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(8),
-                        borderSide: const BorderSide(color: Colors.white24),
-                      ),
-                    ),
-                    onChanged: ctrl.setHost,
+      width: 8,
+      height: 8,
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
+  }
+
+  Widget _buildLiveViewContent(
+    NikonZ30Controller ctrl,
+    AppSettings settings, {
+    required bool coverMode,
+  }) {
+    final frame = ctrl.currentFrame;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const ColoredBox(color: Colors.black),
+        if (frame != null)
+          LiveViewCanvas(
+            jpegBytes: frame,
+            coverMode: coverMode,
+            showGrid: settings.showGrid,
+            showZebra: settings.showZebra,
+            zebraThreshold: settings.zebraThreshold,
+            showPeaking: settings.showPeaking,
+            peakingThreshold: settings.peakingThreshold,
+            peakingColorRgb: settings.peakingColor.rgb,
+            computeHistogram: settings.showHistogram,
+            onHistogramUpdated: (hist) {
+              if (mounted) {
+                setState(() => _histogramData = hist);
+              }
+            },
+            onTapFocusNormalized: (nx, ny) {
+              if (!ctrl.isConnected) return;
+              _showFocusIndicator(Offset(nx, ny));
+              unawaited(ctrl.focusAtNormalized(nx, ny));
+            },
+          )
+        else
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    ctrl.isConnected ? CupertinoIcons.video_camera : CupertinoIcons.wifi_slash,
+                    size: 42,
+                    color: Colors.white38,
                   ),
+                  const SizedBox(height: 10),
+                  Text(
+                    ctrl.isConnected
+                        ? (ctrl.liveViewEnabled ? '等待实时取景画面...' : '实时取景已暂停')
+                        : '连上 Z30 热点后点击右上角「连接」',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white60, fontSize: 13.5),
+                  ),
+                  if (ctrl.errorMessage != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      ctrl.errorMessage!,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: IosPalette.iosRed, fontSize: 11.5),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        if (_focusBoxNormalized != null)
+          IgnorePointer(
+            child: Align(
+              alignment: Alignment(
+                _focusBoxNormalized!.dx * 2 - 1,
+                _focusBoxNormalized!.dy * 2 - 1,
+              ),
+              child: Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  border: Border.all(color: IosPalette.nikonYellow, width: 2),
+                  borderRadius: BorderRadius.circular(5),
                 ),
               ),
-              const SizedBox(width: 8),
-              if (ctrl.batteryLevel != null && isConn)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                  margin: const EdgeInsets.only(right: 6),
-                  decoration: BoxDecoration(
-                    color: Colors.white10,
-                    borderRadius: BorderRadius.circular(6),
+            ),
+          ),
+        if (ctrl.isRecording)
+          IgnorePointer(
+            child: Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: IosPalette.iosRed, width: 3.5),
+              ),
+            ),
+          ),
+        if (ctrl.isRecording)
+          Positioned(
+            top: 10,
+            left: 10,
+            child: IosGlassPill(
+              tintColor: IosPalette.iosRed.withValues(alpha: 0.85),
+              borderColor: Colors.white.withValues(alpha: 0.25),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(CupertinoIcons.circle_fill, color: Colors.white, size: 9),
+                  const SizedBox(width: 5),
+                  Text(
+                    'REC ${_formatDuration(ctrl.recordingDuration)}',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 11.5,
+                      fontFamily: 'monospace',
+                    ),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildPortraitLayout(NikonZ30Controller ctrl, AppSettings settings) {
+    final brightness = Theme.of(context).brightness;
+    final accent = IosPalette.accent(brightness);
+    final isConn = ctrl.isConnected;
+    final isBusy = ctrl.phase == ConnectionPhase.connecting ||
+        ctrl.phase == ConnectionPhase.reconnecting;
+    final fillMode = settings.fillPortrait;
+
+    final viewportContent = _buildLiveViewContent(ctrl, settings, coverMode: fillMode);
+
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        children: [
+          // Minimal iOS top status bar (camera IP intentionally hidden here)
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 10, 14, 10),
+            decoration: BoxDecoration(
+              color: IosPalette.headerBackground(brightness),
+              border: Border(
+                bottom: BorderSide(
+                  color: IosPalette.separator(brightness).withValues(alpha: 0.45),
+                  width: 0.5,
+                ),
+              ),
+            ),
+            child: Row(
+              children: [
+                _buildStatusDot(ctrl.phase),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(
-                        ctrl.batteryLevel! > 20
-                            ? Icons.battery_std
-                            : Icons.battery_alert,
-                        size: 14,
-                        color: ctrl.batteryLevel! > 20
-                            ? Colors.greenAccent
-                            : Colors.redAccent,
-                      ),
-                      const SizedBox(width: 2),
                       Text(
-                        '${ctrl.batteryLevel}%',
-                        style: const TextStyle(fontSize: 12),
+                        isConn ? (ctrl.cameraName ?? 'Nikon Z30') : 'Z30 Link',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: IosPalette.label(brightness),
+                        ),
+                      ),
+                      Text(
+                        isConn
+                            ? '${ctrl.liveViewFps > 0 ? '${ctrl.liveViewFps.toStringAsFixed(1)} FPS' : '已连接'}${ctrl.batteryLevel != null ? ' · 电量 ${ctrl.batteryLevel}%' : ''}'
+                            : ctrl.statusMessage,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: IosPalette.secondaryLabel(brightness),
+                        ),
                       ),
                     ],
                   ),
                 ),
-              FilledButton(
-                onPressed: isBusy
-                    ? null
-                    : () {
-                        if (isConn) {
-                          unawaited(ctrl.disconnect());
-                        } else {
-                          unawaited(ctrl.connect(host: _hostController.text));
-                        }
-                      },
-                style: FilledButton.styleFrom(
-                  backgroundColor: isConn ? Colors.white12 : _nikonYellow,
-                  foregroundColor: isConn ? Colors.white : Colors.black,
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  minimumSize: const Size(64, 36),
-                ),
-                child: Text(
-                  isBusy
-                      ? '连接中'
-                      : isConn
-                          ? '断开'
-                          : '连接',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  ctrl.statusMessage +
-                      (ctrl.boundLocalIp != null ? '  ·  本机 ${ctrl.boundLocalIp}' : ''),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 11.5, color: Colors.white54),
-                ),
-              ),
-              if (ctrl.liveViewEnabled && ctrl.liveViewFps > 0)
-                Text(
-                  '${ctrl.liveViewFps.toStringAsFixed(1)} FPS',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    color: _nikonYellow,
-                    fontFamily: 'monospace',
+                if (isConn && ctrl.batteryLevel != null)
+                  Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: IosPalette.secondaryFill(brightness),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          ctrl.batteryLevel! > 20
+                              ? CupertinoIcons.battery_75_percent
+                              : CupertinoIcons.battery_25_percent,
+                          size: 14,
+                          color: ctrl.batteryLevel! > 20
+                              ? IosPalette.iosGreen
+                              : IosPalette.iosRed,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          '${ctrl.batteryLevel}%',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: IosPalette.label(brightness),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                  minimumSize: const Size(0, 32),
+                  color: isConn ? IosPalette.secondaryFill(brightness) : accent,
+                  borderRadius: BorderRadius.circular(18),
+                  onPressed: isBusy
+                      ? null
+                      : () {
+                          if (isConn) {
+                            unawaited(ctrl.disconnect());
+                          } else {
+                            unawaited(ctrl.connect(host: settings.cameraHost));
+                          }
+                        },
+                  child: Text(
+                    isBusy ? '连接中' : (isConn ? '断开' : '连接'),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: isConn ? IosPalette.label(brightness) : Colors.black,
+                    ),
                   ),
                 ),
-            ],
+              ],
+            ),
+          ),
+
+          // Viewport area: 3:2 exact fit (zero black bars!) or full-bleed fill
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                fillMode ? 0 : 10,
+                fillMode ? 0 : 10,
+                fillMode ? 0 : 10,
+                fillMode ? 0 : 6,
+              ),
+              child: Center(
+                child: Stack(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(fillMode ? 0 : 16),
+                      child: fillMode
+                          ? SizedBox.expand(child: viewportContent)
+                          : AspectRatio(
+                              aspectRatio: 3 / 2,
+                              child: viewportContent,
+                            ),
+                    ),
+                    if (settings.showHistogram && ctrl.currentFrame != null)
+                      Positioned(
+                        left: 10,
+                        bottom: 10,
+                        child: HistogramOverlay(data: _histogramData),
+                      ),
+                    Positioned(
+                      top: 10,
+                      right: 10,
+                      child: GestureDetector(
+                        onTap: () => unawaited(_toggleLandscapeFullscreen(true)),
+                        child: const IosGlassPill(
+                          padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(CupertinoIcons.fullscreen, color: Colors.white, size: 14),
+                              SizedBox(width: 4),
+                              Text(
+                                '横屏全屏',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          // Assist tools bar
+          SizedBox(
+            height: 44,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              children: [
+                _ToolChip(
+                  icon: CupertinoIcons.chart_bar_alt_fill,
+                  label: '直方图',
+                  active: settings.showHistogram,
+                  onTap: () => settings.setShowHistogram(!settings.showHistogram),
+                ),
+                const SizedBox(width: 8),
+                _ToolChip(
+                  icon: CupertinoIcons.sun_max_fill,
+                  label: '斑马纹',
+                  active: settings.showZebra,
+                  onTap: () => settings.setShowZebra(!settings.showZebra),
+                ),
+                const SizedBox(width: 8),
+                _ToolChip(
+                  icon: CupertinoIcons.sparkles,
+                  label: '峰值',
+                  active: settings.showPeaking,
+                  activeColor: settings.peakingColor.color,
+                  onTap: () => settings.setShowPeaking(!settings.showPeaking),
+                ),
+                const SizedBox(width: 8),
+                _ToolChip(
+                  icon: CupertinoIcons.grid,
+                  label: '网格',
+                  active: settings.showGrid,
+                  onTap: () => settings.setShowGrid(!settings.showGrid),
+                ),
+                const SizedBox(width: 8),
+                _ToolChip(
+                  icon: fillMode
+                      ? CupertinoIcons.arrow_down_right_arrow_up_left
+                      : CupertinoIcons.arrow_up_left_arrow_down_right,
+                  label: fillMode ? '铺满' : '3:2',
+                  active: fillMode,
+                  onTap: () => settings.setFillPortrait(!fillMode),
+                ),
+                if (isConn) ...[
+                  const SizedBox(width: 8),
+                  _ToolChip(
+                    icon: CupertinoIcons.refresh,
+                    label: '刷参数',
+                    active: false,
+                    onTap: () => unawaited(ctrl.refreshParameters()),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          // Exposure parameters strip
+          _buildParamsStrip(ctrl, brightness, overlay: false),
+
+          // Shutter / Video / AF control deck
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            decoration: BoxDecoration(
+              color: IosPalette.cardBackground(brightness),
+              border: Border(
+                top: BorderSide(
+                  color: IosPalette.separator(brightness).withValues(alpha: 0.45),
+                  width: 0.5,
+                ),
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                _DeckIconButton(
+                  icon: ctrl.liveViewEnabled ? CupertinoIcons.eye_fill : CupertinoIcons.eye_slash,
+                  label: ctrl.liveViewEnabled ? '取景开' : '取景关',
+                  active: ctrl.liveViewEnabled,
+                  onTap: isConn
+                      ? () {
+                          if (ctrl.liveViewEnabled) {
+                            unawaited(ctrl.stopLiveView());
+                          } else {
+                            unawaited(ctrl.startLiveView());
+                          }
+                        }
+                      : null,
+                ),
+                _DeckIconButton(
+                  icon: CupertinoIcons.viewfinder,
+                  label: '对焦',
+                  onTap: isConn ? () => unawaited(ctrl.triggerAutofocus()) : null,
+                ),
+                _ShutterButton(
+                  enabled: isConn,
+                  brightness: brightness,
+                  onTap: () => unawaited(ctrl.capturePhoto()),
+                ),
+                _RecordButton(
+                  enabled: isConn,
+                  recording: ctrl.isRecording,
+                  labelColor: IosPalette.secondaryLabel(brightness),
+                  onTap: () => unawaited(ctrl.toggleMovieRecording()),
+                ),
+              ],
+            ),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildViewport(NikonZ30Controller ctrl) {
-    final frame = ctrl.currentFrame;
+  Widget _buildLandscapeFullscreen(NikonZ30Controller ctrl, AppSettings settings) {
+    final isConn = ctrl.isConnected;
+    final fillMode = settings.fillLandscape;
 
-    return Container(
-      margin: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Colors.black,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: ctrl.isRecording ? Colors.redAccent : Colors.white12,
-          width: ctrl.isRecording ? 3.5 : 1,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (details) {
-              if (!ctrl.isConnected || frame == null) return;
-              final local = details.localPosition;
-              final nx = (local.dx / constraints.maxWidth).clamp(0.0, 1.0);
-              final ny = (local.dy / constraints.maxHeight).clamp(0.0, 1.0);
-              _showFocusIndicator(Offset(nx, ny));
-              unawaited(ctrl.focusAtNormalized(nx, ny));
-            },
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (frame != null)
-                  Image.memory(
-                    frame,
-                    fit: BoxFit.contain,
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.low,
-                  )
-                else
-                  Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          ctrl.isConnected ? Icons.videocam_outlined : Icons.wifi_off,
-                          size: 46,
-                          color: Colors.white24,
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          ctrl.isConnected
-                              ? (ctrl.liveViewEnabled
-                                  ? '等待相机实时取景画面...'
-                                  : '实时取景已暂停')
-                              : '先让 iPhone 连上 Z30 热点\n然后点击右上角「连接」',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.white54, fontSize: 13),
-                        ),
-                        if (ctrl.errorMessage != null) ...[
-                          const SizedBox(height: 8),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
-                            child: Text(
-                              ctrl.errorMessage!,
-                              textAlign: TextAlign.center,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.redAccent, fontSize: 11.5),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 100% edge-to-edge monitor canvas
+          Positioned.fill(
+            child: _buildLiveViewContent(ctrl, settings, coverMode: fillMode),
+          ),
+
+          // Live histogram overlay
+          if (settings.showHistogram && ctrl.currentFrame != null)
+            Positioned(
+              left: 20,
+              top: _landscapeHudVisible ? 64 : 16,
+              child: SafeArea(
+                right: false,
+                bottom: false,
+                child: HistogramOverlay(
+                  data: _histogramData,
+                  width: 148,
+                  height: 62,
+                ),
+              ),
+            ),
+
+          // Minimal corner toggle when HUD is hidden
+          if (!_landscapeHudVisible)
+            Positioned(
+              top: 14,
+              right: 18,
+              child: SafeArea(
+                child: GestureDetector(
+                  onTap: () => setState(() => _landscapeHudVisible = true),
+                  child: const IosGlassPill(
+                    child: Icon(CupertinoIcons.eye, color: Colors.white, size: 18),
                   ),
-                if (_showGrid && frame != null)
-                  IgnorePointer(
-                    child: CustomPaint(painter: _RuleOfThirdsPainter()),
-                  ),
-                if (_focusPointNormalized != null)
-                  Positioned(
-                    left: _focusPointNormalized!.dx * constraints.maxWidth - 26,
-                    top: _focusPointNormalized!.dy * constraints.maxHeight - 26,
-                    child: IgnorePointer(
-                      child: Container(
-                        width: 52,
-                        height: 52,
-                        decoration: BoxDecoration(
-                          border: Border.all(color: _nikonYellow, width: 2),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
-                    ),
-                  ),
-                if (ctrl.isRecording)
-                  Positioned(
-                    top: 10,
-                    left: 10,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.redAccent,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
+                ),
+              ),
+            ),
+
+          if (_landscapeHudVisible) ...[
+            // Top frosted toolbar
+            Positioned(
+              top: 10,
+              left: 14,
+              right: 14,
+              child: SafeArea(
+                bottom: false,
+                child: Row(
+                  children: [
+                    IosGlassPill(
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.fiber_manual_record, color: Colors.white, size: 12),
-                          const SizedBox(width: 4),
+                          _buildStatusDot(ctrl.phase),
+                          const SizedBox(width: 6),
                           Text(
-                            'REC ${_formatDuration(ctrl.recordingDuration)}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 12,
-                              fontFamily: 'monospace',
-                            ),
+                            isConn
+                                ? '${ctrl.cameraName ?? 'Z30'} · ${ctrl.liveViewFps.toStringAsFixed(1)} FPS${ctrl.batteryLevel != null ? ' · ${ctrl.batteryLevel}%' : ''}'
+                                : '未连接',
+                            style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
                           ),
                         ],
                       ),
                     ),
-                  ),
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _OverlayChipButton(
-                        icon: Icons.grid_3x3,
-                        active: _showGrid,
-                        tooltip: '三分构图线',
-                        onTap: () => setState(() => _showGrid = !_showGrid),
-                      ),
-                      const SizedBox(width: 6),
-                      if (ctrl.isConnected)
-                        _OverlayChipButton(
-                          icon: Icons.refresh,
-                          active: false,
-                          tooltip: '刷新参数',
-                          onTap: () => unawaited(ctrl.refreshParameters()),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            _GlassToolToggle(
+                              label: '直方图',
+                              active: settings.showHistogram,
+                              onTap: () => settings.setShowHistogram(!settings.showHistogram),
+                            ),
+                            const SizedBox(width: 6),
+                            _GlassToolToggle(
+                              label: '斑马纹',
+                              active: settings.showZebra,
+                              onTap: () => settings.setShowZebra(!settings.showZebra),
+                            ),
+                            const SizedBox(width: 6),
+                            _GlassToolToggle(
+                              label: '峰值',
+                              active: settings.showPeaking,
+                              activeColor: settings.peakingColor.color,
+                              onTap: () => settings.setShowPeaking(!settings.showPeaking),
+                            ),
+                            const SizedBox(width: 6),
+                            _GlassToolToggle(
+                              label: '网格',
+                              active: settings.showGrid,
+                              onTap: () => settings.setShowGrid(!settings.showGrid),
+                            ),
+                            const SizedBox(width: 6),
+                            _GlassToolToggle(
+                              label: fillMode ? '铺满' : '3:2',
+                              active: fillMode,
+                              onTap: () => settings.setFillLandscape(!fillMode),
+                            ),
+                          ],
                         ),
-                    ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: () => setState(() => _landscapeHudVisible = false),
+                      child: const IosGlassPill(
+                        padding: EdgeInsets.all(7),
+                        child: Icon(CupertinoIcons.eye_slash, color: Colors.white, size: 16),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    GestureDetector(
+                      onTap: () => unawaited(_toggleLandscapeFullscreen(false)),
+                      child: const IosGlassPill(
+                        padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(CupertinoIcons.fullscreen_exit, color: Colors.white, size: 15),
+                            SizedBox(width: 4),
+                            Text('退出', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+
+            // Right-side shutter & record deck
+            Positioned(
+              right: 16,
+              top: 0,
+              bottom: 0,
+              child: SafeArea(
+                left: false,
+                child: Center(
+                  child: IosGlassPill(
+                    borderRadius: 34,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          onPressed: isConn ? () => unawaited(ctrl.triggerAutofocus()) : null,
+                          icon: const Icon(CupertinoIcons.viewfinder, color: Colors.white),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        const SizedBox(height: 10),
+                        _ShutterButton(
+                          enabled: isConn,
+                          brightness: Brightness.dark,
+                          size: 56,
+                          onTap: () => unawaited(ctrl.capturePhoto()),
+                        ),
+                        const SizedBox(height: 12),
+                        _RecordButton(
+                          enabled: isConn,
+                          recording: ctrl.isRecording,
+                          showLabel: false,
+                          size: 42,
+                          labelColor: Colors.white70,
+                          onTap: () => unawaited(ctrl.toggleMovieRecording()),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ],
+              ),
+            ),
+
+            // Bottom floating exposure strip
+            Positioned(
+              left: 16,
+              right: 100,
+              bottom: 10,
+              child: SafeArea(
+                top: false,
+                child: _buildParamsStrip(ctrl, Brightness.dark, overlay: true),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildParamsStrip(
+    NikonZ30Controller ctrl,
+    Brightness brightness, {
+    required bool overlay,
+  }) {
+    final params = ctrl.params;
+    final accent = IosPalette.accent(brightness);
+    if (params.isEmpty) {
+      if (overlay) return const SizedBox.shrink();
+      return SizedBox(
+        height: 58,
+        child: Center(
+          child: Text(
+            '连接后显示光圈 / 快门 / ISO / 曝光补偿 / 白平衡',
+            style: TextStyle(
+              color: IosPalette.secondaryLabel(brightness),
+              fontSize: 12,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: overlay ? 54 : 64,
+      child: ListView.separated(
+        padding: EdgeInsets.symmetric(horizontal: overlay ? 0 : 12, vertical: 6),
+        scrollDirection: Axis.horizontal,
+        itemCount: params.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (_, idx) {
+          final p = params[idx];
+          final inner = Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(
+                p.name,
+                style: TextStyle(
+                  color: overlay ? Colors.white70 : IosPalette.secondaryLabel(brightness),
+                  fontSize: 10,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                p.displayValue,
+                style: TextStyle(
+                  color: p.writable
+                      ? (overlay ? IosPalette.nikonYellow : accent)
+                      : (overlay ? Colors.white70 : IosPalette.label(brightness)),
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ],
+          );
+
+          if (overlay) {
+            return GestureDetector(
+              onTap: () => unawaited(_showParamPicker(p)),
+              child: IosGlassPill(
+                borderRadius: 12,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 56),
+                  child: inner,
+                ),
+              ),
+            );
+          }
+
+          return Material(
+            color: IosPalette.cardBackground(brightness),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+              side: BorderSide(
+                color: IosPalette.separator(brightness).withValues(alpha: 0.45),
+                width: 0.6,
+              ),
+            ),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => unawaited(_showParamPicker(p)),
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 70),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                child: inner,
+              ),
             ),
           );
         },
       ),
     );
   }
-
-  Widget _buildParamsStrip(NikonZ30Controller ctrl) {
-    final params = ctrl.params;
-    return SizedBox(
-      height: 62,
-      child: params.isEmpty
-          ? const Center(
-              child: Text(
-                '连接后显示光圈 / 快门 / ISO / 曝光补偿 / 白平衡',
-                style: TextStyle(color: Colors.white38, fontSize: 12),
-              ),
-            )
-          : ListView.separated(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              scrollDirection: Axis.horizontal,
-              itemCount: params.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (_, idx) {
-                final p = params[idx];
-                return InkWell(
-                  onTap: () => unawaited(_showParamPicker(p)),
-                  borderRadius: BorderRadius.circular(10),
-                  child: Container(
-                    constraints: const BoxConstraints(minWidth: 74),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF171B22),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: p.writable ? Colors.white12 : Colors.white10,
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          p.name,
-                          style: const TextStyle(color: Colors.white54, fontSize: 10.5),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          p.displayValue,
-                          style: TextStyle(
-                            color: p.writable ? _nikonYellow : Colors.white70,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            fontFamily: 'monospace',
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-    );
-  }
-
-  Widget _buildControlDeck(NikonZ30Controller ctrl, bool isConn) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
-      decoration: const BoxDecoration(
-        color: Color(0xFF14181F),
-        border: Border(top: BorderSide(color: Colors.white12)),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          _SmallActionButton(
-            icon: ctrl.liveViewEnabled ? Icons.visibility : Icons.visibility_off,
-            label: ctrl.liveViewEnabled ? '取景开' : '取景关',
-            active: ctrl.liveViewEnabled,
-            onPressed: isConn
-                ? () {
-                    if (ctrl.liveViewEnabled) {
-                      unawaited(ctrl.stopLiveView());
-                    } else {
-                      unawaited(ctrl.startLiveView());
-                    }
-                  }
-                : null,
-          ),
-          _SmallActionButton(
-            icon: Icons.center_focus_strong,
-            label: '对焦',
-            onPressed: isConn ? () => unawaited(ctrl.triggerAutofocus()) : null,
-          ),
-          // Main Shutter button
-          GestureDetector(
-            onTap: isConn ? () => unawaited(ctrl.capturePhoto()) : null,
-            child: Opacity(
-              opacity: isConn ? 1 : 0.35,
-              child: Container(
-                width: 68,
-                height: 68,
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 3),
-                ),
-                child: Container(
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.white,
-                  ),
-                  child: const Icon(Icons.camera_alt, color: Colors.black, size: 28),
-                ),
-              ),
-            ),
-          ),
-          // Record Video button
-          GestureDetector(
-            onTap: isConn ? () => unawaited(ctrl.toggleMovieRecording()) : null,
-            child: Opacity(
-              opacity: isConn ? 1 : 0.35,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: ctrl.isRecording ? Colors.redAccent.withValues(alpha: 0.25) : Colors.white10,
-                      border: Border.all(
-                        color: ctrl.isRecording ? Colors.redAccent : Colors.white24,
-                        width: 2,
-                      ),
-                    ),
-                    child: Center(
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        width: ctrl.isRecording ? 18 : 22,
-                        height: ctrl.isRecording ? 18 : 22,
-                        decoration: BoxDecoration(
-                          color: Colors.redAccent,
-                          borderRadius: BorderRadius.circular(ctrl.isRecording ? 4 : 11),
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    ctrl.isRecording ? '停止' : '录像',
-                    style: const TextStyle(fontSize: 10.5, color: Colors.white70),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
-class _OverlayChipButton extends StatelessWidget {
+class _ToolChip extends StatelessWidget {
   final IconData icon;
+  final String label;
   final bool active;
-  final String tooltip;
+  final Color? activeColor;
   final VoidCallback onTap;
 
-  const _OverlayChipButton({
+  const _ToolChip({
     required this.icon,
+    required this.label,
     required this.active,
-    required this.tooltip,
+    this.activeColor,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: active ? const Color(0xFFF5B800).withValues(alpha: 0.28) : Colors.black54,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(6),
-            child: Icon(
-              icon,
-              size: 18,
-              color: active ? const Color(0xFFF5B800) : Colors.white70,
-            ),
+    final brightness = Theme.of(context).brightness;
+    final tint = activeColor ?? IosPalette.accent(brightness);
+    return Material(
+      color: active
+          ? tint.withValues(alpha: brightness == Brightness.dark ? 0.24 : 0.16)
+          : IosPalette.cardBackground(brightness),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(
+          color: active
+              ? tint.withValues(alpha: 0.65)
+              : IosPalette.separator(brightness).withValues(alpha: 0.45),
+          width: 0.7,
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: active ? tint : IosPalette.secondaryLabel(brightness)),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active ? tint : IosPalette.label(brightness),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -640,39 +990,88 @@ class _OverlayChipButton extends StatelessWidget {
   }
 }
 
-class _SmallActionButton extends StatelessWidget {
-  final IconData icon;
+class _GlassToolToggle extends StatelessWidget {
   final String label;
   final bool active;
-  final VoidCallback? onPressed;
+  final Color? activeColor;
+  final VoidCallback onTap;
 
-  const _SmallActionButton({
-    required this.icon,
+  const _GlassToolToggle({
     required this.label,
-    this.active = false,
-    required this.onPressed,
+    required this.active,
+    this.activeColor,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final tint = activeColor ?? IosPalette.nikonYellow;
+    return GestureDetector(
+      onTap: onTap,
+      child: IosGlassPill(
+        tintColor: active ? tint.withValues(alpha: 0.34) : Colors.black.withValues(alpha: 0.45),
+        borderColor: active ? tint : Colors.white.withValues(alpha: 0.18),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: active ? tint : Colors.white,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DeckIconButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback? onTap;
+
+  const _DeckIconButton({
+    required this.icon,
+    required this.label,
+    this.active = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final accent = IosPalette.accent(brightness);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        IconButton(
-          onPressed: onPressed,
-          icon: Icon(icon),
-          color: active ? const Color(0xFFF5B800) : Colors.white,
-          style: IconButton.styleFrom(
-            backgroundColor: Colors.white10,
-            minimumSize: const Size(48, 48),
+        Material(
+          color: active
+              ? accent.withValues(alpha: 0.18)
+              : IosPalette.secondaryFill(brightness),
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: SizedBox(
+              width: 46,
+              height: 46,
+              child: Icon(
+                icon,
+                size: 21,
+                color: onTap == null
+                    ? IosPalette.secondaryLabel(brightness).withValues(alpha: 0.4)
+                    : (active ? accent : IosPalette.label(brightness)),
+              ),
+            ),
           ),
         ),
-        const SizedBox(height: 3),
+        const SizedBox(height: 4),
         Text(
           label,
           style: TextStyle(
-            fontSize: 10.5,
-            color: onPressed != null ? Colors.white70 : Colors.white30,
+            fontSize: 11,
+            color: IosPalette.secondaryLabel(brightness),
           ),
         ),
       ],
@@ -680,20 +1079,107 @@ class _SmallActionButton extends StatelessWidget {
   }
 }
 
-class _RuleOfThirdsPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.white24
-      ..strokeWidth = 0.8;
-    for (var i = 1; i <= 2; i++) {
-      final dx = size.width * i / 3;
-      final dy = size.height * i / 3;
-      canvas.drawLine(Offset(dx, 0), Offset(dx, size.height), paint);
-      canvas.drawLine(Offset(0, dy), Offset(size.width, dy), paint);
-    }
-  }
+class _ShutterButton extends StatelessWidget {
+  final bool enabled;
+  final Brightness brightness;
+  final double size;
+  final VoidCallback onTap;
+
+  const _ShutterButton({
+    required this.enabled,
+    required this.brightness,
+    this.size = 66,
+    required this.onTap,
+  });
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  Widget build(BuildContext context) {
+    final ringColor = brightness == Brightness.dark ? Colors.white : const Color(0xFF1C1C1E);
+    return GestureDetector(
+      onTap: enabled ? onTap : null,
+      child: Opacity(
+        opacity: enabled ? 1 : 0.35,
+        child: Container(
+          width: size,
+          height: size,
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            border: Border.all(color: ringColor, width: 3),
+          ),
+          child: Container(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: ringColor,
+            ),
+            child: Icon(
+              CupertinoIcons.camera_fill,
+              color: brightness == Brightness.dark ? Colors.black : Colors.white,
+              size: size * 0.40,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RecordButton extends StatelessWidget {
+  final bool enabled;
+  final bool recording;
+  final bool showLabel;
+  final double size;
+  final Color labelColor;
+  final VoidCallback onTap;
+
+  const _RecordButton({
+    required this.enabled,
+    required this.recording,
+    this.showLabel = true,
+    this.size = 46,
+    required this.labelColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: enabled ? onTap : null,
+      child: Opacity(
+        opacity: enabled ? 1 : 0.35,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: IosPalette.iosRed.withValues(alpha: recording ? 0.25 : 0.12),
+                border: Border.all(color: IosPalette.iosRed.withValues(alpha: 0.75), width: 2),
+              ),
+              child: Center(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  width: recording ? size * 0.38 : size * 0.48,
+                  height: recording ? size * 0.38 : size * 0.48,
+                  decoration: BoxDecoration(
+                    color: IosPalette.iosRed,
+                    borderRadius: BorderRadius.circular(recording ? 4 : size),
+                  ),
+                ),
+              ),
+            ),
+            if (showLabel) ...[
+              const SizedBox(height: 4),
+              Text(
+                recording ? '停止' : '录像',
+                style: TextStyle(fontSize: 11, color: labelColor),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }

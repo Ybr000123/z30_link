@@ -1,16 +1,24 @@
 import 'dart:async';
 
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../models/app_settings.dart';
 import '../ptpip/nikon_z30_controller.dart';
-import 'debug_log_page.dart';
 import 'gallery_page.dart';
+import 'ios_theme.dart';
 import 'monitor_page.dart';
+import 'settings_page.dart';
 
 class HomeShell extends StatefulWidget {
   final NikonZ30Controller controller;
+  final AppSettings settings;
 
-  const HomeShell({super.key, required this.controller});
+  const HomeShell({
+    super.key,
+    required this.controller,
+    required this.settings,
+  });
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -18,6 +26,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _currentIndex = 0;
+  bool _isMonitorFullscreen = false;
 
   @override
   void initState() {
@@ -49,41 +58,64 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final accent = IosPalette.accent(brightness);
+    final isLandscape = MediaQuery.orientationOf(context) == Orientation.landscape;
+    final hideTabBar = _currentIndex == 0 && (_isMonitorFullscreen || isLandscape);
+
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,
         children: [
-          MonitorPage(controller: widget.controller),
+          MonitorPage(
+            controller: widget.controller,
+            settings: widget.settings,
+            isFullscreen: _isMonitorFullscreen,
+            onFullscreenChanged: (full) {
+              if (mounted) {
+                setState(() => _isMonitorFullscreen = full);
+              }
+            },
+          ),
           GalleryPage(controller: widget.controller),
-          SafeArea(
-            bottom: false,
-            child: DebugLogPage(controller: widget.controller),
+          SettingsPage(
+            controller: widget.controller,
+            settings: widget.settings,
           ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _currentIndex,
-        onDestinationSelected: _onTabSelected,
-        backgroundColor: const Color(0xFF12151B),
-        indicatorColor: const Color(0xFFF5B800).withValues(alpha: 0.2),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.live_tv_outlined),
-            selectedIcon: Icon(Icons.live_tv, color: Color(0xFFF5B800)),
-            label: '监视器',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.photo_library_outlined),
-            selectedIcon: Icon(Icons.photo_library, color: Color(0xFFF5B800)),
-            label: '相册传图',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.terminal_outlined),
-            selectedIcon: Icon(Icons.terminal, color: Color(0xFFF5B800)),
-            label: '诊断日志',
-          ),
-        ],
-      ),
+      bottomNavigationBar: hideTabBar
+          ? null
+          : CupertinoTabBar(
+              currentIndex: _currentIndex,
+              onTap: _onTabSelected,
+              activeColor: accent,
+              inactiveColor: IosPalette.secondaryLabel(brightness),
+              backgroundColor: IosPalette.tabBarBackground(brightness),
+              border: Border(
+                top: BorderSide(
+                  color: IosPalette.separator(brightness).withValues(alpha: 0.55),
+                  width: 0.5,
+                ),
+              ),
+              items: const [
+                BottomNavigationBarItem(
+                  icon: Icon(CupertinoIcons.viewfinder),
+                  activeIcon: Icon(CupertinoIcons.viewfinder_circle_fill),
+                  label: '监视器',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(CupertinoIcons.photo_on_rectangle),
+                  activeIcon: Icon(CupertinoIcons.photo_fill_on_rectangle_fill),
+                  label: '相册',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(CupertinoIcons.settings),
+                  activeIcon: Icon(CupertinoIcons.settings_solid),
+                  label: '设置',
+                ),
+              ],
+            ),
     );
   }
 }

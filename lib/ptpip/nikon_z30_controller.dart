@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -12,7 +13,9 @@ import 'ptpip_constants.dart';
 /// High-level state controller for Nikon Z30 over Wi-Fi PTP/IP.
 class NikonZ30Controller extends ChangeNotifier {
   static const int _maxLogs = 500;
-  static const int _downloadChunkSize = 512 * 1024; // 512 KB
+  static const int _downloadChunkSize = 2 * 1024 * 1024; // 2 MB fallback chunk
+  static const int _galleryPageSize = 40;
+  static const int _writeBufferThreshold = 64 * 1024; // 64 KB write buffer
 
   static const List<({int code, String name})> _trackedProps = [
     (code: PtpPropCode.fNumber, name: '光圈'),
@@ -54,10 +57,14 @@ class NikonZ30Controller extends ChangeNotifier {
 
   // Gallery state
   bool _isLoadingGallery = false;
+  bool _isLoadingMoreGallery = false;
   bool _isDownloading = false;
   double _downloadProgress = 0.0;
+  double _downloadSpeedMBps = 0.0;
   String _downloadStatus = '';
   List<PhotoItem> _photos = [];
+  List<int> _allHandlesDesc = [];
+  int _loadedHandleCount = 0;
   bool _thumbLoadCancelled = false;
 
   // Optional custom temp directory (used by unit tests)
@@ -98,8 +105,12 @@ class NikonZ30Controller extends ChangeNotifier {
   Duration get recordingDuration => _recordingDuration;
 
   bool get isLoadingGallery => _isLoadingGallery;
+  bool get isLoadingMoreGallery => _isLoadingMoreGallery;
+  bool get hasMorePhotos => _loadedHandleCount < _allHandlesDesc.length;
+  int get totalPhotoHandlesCount => _allHandlesDesc.length;
   bool get isDownloading => _isDownloading;
   double get downloadProgress => _downloadProgress;
+  double get downloadSpeedMBps => _downloadSpeedMBps;
   String get downloadStatus => _downloadStatus;
   List<PhotoItem> get photos => List.unmodifiable(_photos);
 
@@ -550,7 +561,7 @@ class NikonZ30Controller extends ChangeNotifier {
               consecutiveErrors = 0;
               notifyListeners();
             }
-            await Future<void>.delayed(const Duration(milliseconds: 25));
+            await Future<void>.delayed(const Duration(milliseconds: 1));
           } else {
             consecutiveErrors++;
             if (resp.responseCode == PtpResponseCode.nikonNotLiveView) {
@@ -737,6 +748,8 @@ class NikonZ30Controller extends ChangeNotifier {
     _thumbLoadCancelled = true;
     _isLoadingGallery = true;
     _photos = [];
+    _allHandlesDesc = [];
+    _loadedHandleCount = 0;
     notifyListeners();
 
     try {
@@ -766,34 +779,19 @@ class NikonZ30Controller extends ChangeNotifier {
       }
 
       // Newest handles usually appear last; reverse for newest-first UX
-      final ordered = handles.reversed.toList();
-      final items = <PhotoItem>[];
-      for (final handle in ordered) {
-        final infoResp = await _client.sendCommand(
-          PtpOpCode.getObjectInfo,
-          params: [handle],
-          priority: CommandPriority.low,
-          timeout: const Duration(seconds: 6),
-        );
-        if (!infoResp.isOk || infoResp.data.isEmpty) continue;
-        try {
-          final item = PtpipCodec.parseObjectInfo(handle, infoResp.data);
-          // Skip directory association entries
-          if (item.objectFormat == PtpObjectFormat.association) continue;
-          items.add(item);
-        } catch (e) {
-          _addLog(LogLevel.warn, '解析 ObjectInfo(0x${handle.toRadixString(16)}) 失败: $e');
-        }
-      }
-
-      _photos = items;
-      _addLog(LogLevel.info, '相册加载完成，共 ${items.length} 个媒体文件');
+      _allHandlesDesc = handles.reversed.toList();
+      final pageItems = await _fetchNextHandlePage();
+      _photos = pageItems;
+      _addLog(
+        LogLevel.info,
+        '相册加载完成：共 ${_allHandlesDesc.length} 项，已显示前 ${pageItems.length} 项',
+      );
       _isLoadingGallery = false;
       notifyListeners();
 
       // Sequentially load thumbnails in background
       _thumbLoadCancelled = false;
-      unawaited(_loadThumbnailsSequentially());
+      unawaited(_loadThumbnailsSequentially(startIndex: 0));
     } catch (e) {
       _isLoadingGallery = false;
       _addLog(LogLevel.error, '加载相册失败: $e');
@@ -801,8 +799,52 @@ class NikonZ30Controller extends ChangeNotifier {
     }
   }
 
-  Future<void> _loadThumbnailsSequentially() async {
-    for (var i = 0; i < _photos.length; i++) {
+  Future<void> loadMoreGallery() async {
+    if (!_client.isConnected || _isLoadingMoreGallery || !hasMorePhotos) return;
+    _isLoadingMoreGallery = true;
+    final startIdx = _photos.length;
+    notifyListeners();
+    try {
+      final pageItems = await _fetchNextHandlePage();
+      _photos = [..._photos, ...pageItems];
+      _isLoadingMoreGallery = false;
+      notifyListeners();
+      _thumbLoadCancelled = false;
+      unawaited(_loadThumbnailsSequentially(startIndex: startIdx));
+    } catch (e) {
+      _isLoadingMoreGallery = false;
+      _addLog(LogLevel.error, '加载更多照片失败: $e');
+      notifyListeners();
+    }
+  }
+
+  Future<List<PhotoItem>> _fetchNextHandlePage() async {
+    final end = (_loadedHandleCount + _galleryPageSize).clamp(0, _allHandlesDesc.length);
+    final batch = _allHandlesDesc.sublist(_loadedHandleCount, end);
+    _loadedHandleCount = end;
+
+    final items = <PhotoItem>[];
+    for (final handle in batch) {
+      final infoResp = await _client.sendCommand(
+        PtpOpCode.getObjectInfo,
+        params: [handle],
+        priority: CommandPriority.low,
+        timeout: const Duration(seconds: 6),
+      );
+      if (!infoResp.isOk || infoResp.data.isEmpty) continue;
+      try {
+        final item = PtpipCodec.parseObjectInfo(handle, infoResp.data);
+        if (item.objectFormat == PtpObjectFormat.association) continue;
+        items.add(item);
+      } catch (e) {
+        _addLog(LogLevel.warn, '解析 ObjectInfo(0x${handle.toRadixString(16)}) 失败: $e');
+      }
+    }
+    return items;
+  }
+
+  Future<void> _loadThumbnailsSequentially({int startIndex = 0}) async {
+    for (var i = startIndex; i < _photos.length; i++) {
       if (_thumbLoadCancelled || !_client.isConnected) return;
       final item = _photos[i];
       if (item.thumbnail != null || item.thumbSize == 0) continue;
@@ -825,18 +867,27 @@ class NikonZ30Controller extends ChangeNotifier {
     }
   }
 
-  /// Streams a full object to a local temporary file using chunked
-  /// `GetPartialObject` (falls back to streaming `GetObject` if unsupported).
+  /// Streams a full object to disk using single-roundtrip `GetObject (0x1009)`
+  /// for maximum Wi-Fi throughput, falling back to 2MB chunked `GetPartialObject`
+  /// only if the camera rejects `GetObject`.
   Future<File?> downloadMediaToFile(PhotoItem item) async {
     if (!_client.isConnected) return null;
     _isDownloading = true;
     _downloadProgress = 0.0;
+    _downloadSpeedMBps = 0.0;
     _downloadStatus = '正在下载 ${item.filename}...';
     notifyListeners();
 
     final prevThumbCancelled = _thumbLoadCancelled;
     _thumbLoadCancelled = true;
     IOSink? sink;
+    final writeBuf = BytesBuilder(copy: false);
+
+    void flushWriteBuf(IOSink target, {bool force = false}) {
+      if (writeBuf.length >= _writeBufferThreshold || (force && writeBuf.length > 0)) {
+        target.add(writeBuf.takeBytes());
+      }
+    }
 
     try {
       final dir = _tempDirProvider != null
@@ -850,33 +901,75 @@ class NikonZ30Controller extends ChangeNotifier {
       sink = file.openWrite();
 
       final totalSize = item.compressedSize;
+      final startedAt = DateTime.now();
+      var lastUiNotify = DateTime.fromMillisecondsSinceEpoch(0);
       var downloaded = 0;
-      var usedFallback = false;
 
-      if (totalSize > 0) {
+      void recordChunk(Uint8List chunk) {
+        writeBuf.add(chunk);
+        final activeSink = sink;
+        if (activeSink != null) {
+          flushWriteBuf(activeSink);
+        }
+        downloaded += chunk.length;
+        final now = DateTime.now();
+        if (now.difference(lastUiNotify).inMilliseconds >= 100 ||
+            (totalSize > 0 && downloaded >= totalSize)) {
+          lastUiNotify = now;
+          final elapsedSec = now.difference(startedAt).inMilliseconds / 1000.0;
+          _downloadSpeedMBps = elapsedSec > 0.05
+              ? (downloaded / (1024 * 1024)) / elapsedSec
+              : 0.0;
+          if (totalSize > 0) {
+            _downloadProgress = (downloaded / totalSize).clamp(0.0, 1.0);
+            _downloadStatus =
+                '${item.filename} · ${(_downloadProgress * 100).toStringAsFixed(0)}% · ${_downloadSpeedMBps.toStringAsFixed(1)} MB/s';
+          } else {
+            _downloadStatus =
+                '${item.filename} · ${(downloaded / (1024 * 1024)).toStringAsFixed(1)} MB · ${_downloadSpeedMBps.toStringAsFixed(1)} MB/s';
+          }
+          notifyListeners();
+        }
+      }
+
+      // Fast path: single streaming GetObject (eliminates chunk roundtrip overhead)
+      var usePartialFallback = false;
+      final getObjResp = await _client.sendCommand(
+        PtpOpCode.getObject,
+        params: [item.handle],
+        onDataChunk: recordChunk,
+        priority: CommandPriority.low,
+        timeout: const Duration(seconds: 90),
+      );
+
+      if (getObjResp.responseCode == PtpResponseCode.operationNotSupported ||
+          getObjResp.responseCode == PtpResponseCode.parameterNotSupported ||
+          (getObjResp.isOk && totalSize > 0 && downloaded == 0)) {
+        usePartialFallback = true;
+      } else if (!getObjResp.isOk) {
+        throw PtpipException(
+          '下载 ${item.filename} 失败',
+          code: getObjResp.responseCode,
+        );
+      }
+
+      if (usePartialFallback && totalSize > 0) {
+        writeBuf.clear();
+        await sink.close();
+        sink = file.openWrite();
+        downloaded = 0;
+        _addLog(LogLevel.warn, '回退 2MB 分块下载模式: ${item.filename}');
         while (downloaded < totalSize) {
           final remaining = totalSize - downloaded;
-          final requestLen = remaining < _downloadChunkSize ? remaining : _downloadChunkSize;
+          final requestLen =
+              remaining < _downloadChunkSize ? remaining : _downloadChunkSize;
           final resp = await _client.sendCommand(
             PtpOpCode.getPartialObject,
             params: [item.handle, downloaded, requestLen],
-            onDataChunk: (chunk) {
-              sink?.add(chunk);
-              downloaded += chunk.length;
-              _downloadProgress = (downloaded / totalSize).clamp(0.0, 1.0);
-              _downloadStatus =
-                  '正在下载 ${item.filename} (${(_downloadProgress * 100).toStringAsFixed(0)}%)';
-              notifyListeners();
-            },
+            onDataChunk: recordChunk,
             priority: CommandPriority.low,
             timeout: const Duration(seconds: 30),
           );
-
-          if (resp.responseCode == PtpResponseCode.operationNotSupported ||
-              resp.responseCode == PtpResponseCode.parameterNotSupported) {
-            usedFallback = true;
-            break;
-          }
           if (!resp.isOk) {
             throw PtpipException(
               '分块下载 ${item.filename} 失败',
@@ -884,45 +977,22 @@ class NikonZ30Controller extends ChangeNotifier {
             );
           }
           if (requestLen > 0 && downloaded == 0) {
-            usedFallback = true;
-            break;
+            throw const PtpipException('相机未返回文件数据');
           }
         }
-      } else {
-        usedFallback = true;
       }
 
-      if (usedFallback) {
-        await sink.close();
-        sink = file.openWrite();
-        downloaded = 0;
-        final resp = await _client.sendCommand(
-          PtpOpCode.getObject,
-          params: [item.handle],
-          onDataChunk: (chunk) {
-            sink?.add(chunk);
-            downloaded += chunk.length;
-            if (totalSize > 0) {
-              _downloadProgress = (downloaded / totalSize).clamp(0.0, 1.0);
-            }
-            _downloadStatus =
-                '正在下载 ${item.filename} (${(downloaded / (1024 * 1024)).toStringAsFixed(1)} MB)';
-            notifyListeners();
-          },
-          priority: CommandPriority.low,
-          timeout: const Duration(seconds: 90),
-        );
-        if (!resp.isOk) {
-          throw PtpipException(
-            '下载 ${item.filename} 失败',
-            code: resp.responseCode,
-          );
-        }
-      }
-
+      flushWriteBuf(sink, force: true);
       await sink.flush();
       await sink.close();
       sink = null;
+
+      final elapsedSec =
+          DateTime.now().difference(startedAt).inMilliseconds / 1000.0;
+      final avgSpeed = elapsedSec > 0.05
+          ? (downloaded / (1024 * 1024)) / elapsedSec
+          : 0.0;
+      _downloadSpeedMBps = avgSpeed;
 
       final idx = _photos.indexWhere((e) => e.handle == item.handle);
       if (idx != -1) {
@@ -933,10 +1003,10 @@ class NikonZ30Controller extends ChangeNotifier {
       }
       _addLog(
         LogLevel.info,
-        '下载完成: ${item.filename} (${(downloaded / 1024).toStringAsFixed(0)} KB)',
+        '下载完成: ${item.filename} (${(downloaded / 1024).toStringAsFixed(0)} KB, ${avgSpeed.toStringAsFixed(2)} MB/s)',
       );
       _downloadProgress = 1.0;
-      _downloadStatus = '${item.filename} 下载完成';
+      _downloadStatus = '${item.filename} 下载完成 (${avgSpeed.toStringAsFixed(1)} MB/s)';
       return file;
     } catch (e) {
       await sink?.close();

@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:gal/gal.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/camera_models.dart';
 import '../ptpip/nikon_z30_controller.dart';
+import 'ios_theme.dart';
 
 class GalleryPage extends StatefulWidget {
   final NikonZ30Controller controller;
@@ -18,14 +20,20 @@ class GalleryPage extends StatefulWidget {
 }
 
 class _GalleryPageState extends State<GalleryPage> {
-  static const Color _nikonYellow = Color(0xFFF5B800);
-
   final Set<int> _selectedHandles = {};
-  MediaKind? _filter;
+  int _filterSegment = 0; // 0=全部 1=JPG 2=RAW 3=视频
+
+  MediaKind? get _filterKind => switch (_filterSegment) {
+        1 => MediaKind.jpeg,
+        2 => MediaKind.raw,
+        3 => MediaKind.video,
+        _ => null,
+      };
 
   List<PhotoItem> _filtered(List<PhotoItem> all) {
-    if (_filter == null) return all;
-    return all.where((e) => e.kind == _filter).toList();
+    final kind = _filterKind;
+    if (kind == null) return all;
+    return all.where((e) => e.kind == kind).toList();
   }
 
   Future<void> _downloadAndSave(List<PhotoItem> items, {bool shareOnly = false}) async {
@@ -54,8 +62,7 @@ class _GalleryPageState extends State<GalleryPage> {
       }
     }
 
-    if (!mounted) return;
-    if (downloadedFiles.isEmpty) return;
+    if (!mounted || downloadedFiles.isEmpty) return;
 
     if (shareOnly || items.any((e) => e.kind == MediaKind.raw || e.kind == MediaKind.other)) {
       await SharePlus.instance.share(
@@ -67,8 +74,9 @@ class _GalleryPageState extends State<GalleryPage> {
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
+          behavior: SnackBarBehavior.floating,
           content: Text('已保存 ${downloadedFiles.length} 个文件到 iPhone 相册「Nikon Z30」'),
-          backgroundColor: const Color(0xFF2E7D32),
+          backgroundColor: IosPalette.iosGreen,
         ),
       );
     }
@@ -79,20 +87,33 @@ class _GalleryPageState extends State<GalleryPage> {
   }
 
   Future<void> _openItemSheet(PhotoItem item) async {
+    final brightness = Theme.of(context).brightness;
+    final accent = IosPalette.accent(brightness);
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF171B22),
+      backgroundColor: IosPalette.cardBackground(brightness),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
         return SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: IosPalette.separator(brightness),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
                 Row(
                   children: [
                     _TypeBadge(label: item.typeBadge, kind: item.kind),
@@ -100,15 +121,19 @@ class _GalleryPageState extends State<GalleryPage> {
                     Expanded(
                       child: Text(
                         item.filename,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w600,
+                          color: IosPalette.label(brightness),
                         ),
                       ),
                     ),
                     Text(
                       item.formattedSize,
-                      style: const TextStyle(color: Colors.white54, fontSize: 13),
+                      style: TextStyle(
+                        color: IosPalette.secondaryLabel(brightness),
+                        fontSize: 13,
+                      ),
                     ),
                   ],
                 ),
@@ -116,7 +141,10 @@ class _GalleryPageState extends State<GalleryPage> {
                   const SizedBox(height: 6),
                   Text(
                     '分辨率: ${item.width} × ${item.height}',
-                    style: const TextStyle(color: Colors.white54, fontSize: 12.5),
+                    style: TextStyle(
+                      color: IosPalette.secondaryLabel(brightness),
+                      fontSize: 12.5,
+                    ),
                   ),
                 ],
                 const SizedBox(height: 16),
@@ -124,29 +152,53 @@ class _GalleryPageState extends State<GalleryPage> {
                   children: [
                     if (item.kind == MediaKind.jpeg || item.kind == MediaKind.video)
                       Expanded(
-                        child: FilledButton.icon(
+                        child: CupertinoButton(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          color: accent,
+                          borderRadius: BorderRadius.circular(12),
                           onPressed: () {
                             Navigator.of(ctx).pop();
                             unawaited(_downloadAndSave([item]));
                           },
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _nikonYellow,
-                            foregroundColor: Colors.black,
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(CupertinoIcons.arrow_down_to_line, color: Colors.black, size: 17),
+                              SizedBox(width: 6),
+                              Text(
+                                '存入系统相册',
+                                style: TextStyle(color: Colors.black, fontWeight: FontWeight.w600, fontSize: 14),
+                              ),
+                            ],
                           ),
-                          icon: const Icon(Icons.save_alt),
-                          label: const Text('存入系统相册'),
                         ),
                       ),
                     if (item.kind == MediaKind.jpeg || item.kind == MediaKind.video)
                       const SizedBox(width: 10),
                     Expanded(
-                      child: OutlinedButton.icon(
+                      child: CupertinoButton(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        color: IosPalette.secondaryFill(brightness),
+                        borderRadius: BorderRadius.circular(12),
                         onPressed: () {
                           Navigator.of(ctx).pop();
                           unawaited(_downloadAndSave([item], shareOnly: true));
                         },
-                        icon: const Icon(Icons.ios_share),
-                        label: Text(item.kind == MediaKind.raw ? '下载并存文件/分享' : '分享原文件'),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(CupertinoIcons.share, color: IosPalette.label(brightness), size: 17),
+                            const SizedBox(width: 6),
+                            Text(
+                              item.kind == MediaKind.raw ? '下载存文件' : '分享原文件',
+                              style: TextStyle(
+                                color: IosPalette.label(brightness),
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -161,6 +213,9 @@ class _GalleryPageState extends State<GalleryPage> {
 
   @override
   Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final accent = IosPalette.accent(brightness);
+
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
@@ -174,279 +229,356 @@ class _GalleryPageState extends State<GalleryPage> {
           bottom: false,
           child: Column(
             children: [
-              // Top bar
+              // iOS header
               Container(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                decoration: const BoxDecoration(
-                  color: Color(0xFF14181F),
-                  border: Border(bottom: BorderSide(color: Colors.white12)),
+                padding: const EdgeInsets.fromLTRB(16, 10, 14, 10),
+                decoration: BoxDecoration(
+                  color: IosPalette.headerBackground(brightness),
+                  border: Border(
+                    bottom: BorderSide(
+                      color: IosPalette.separator(brightness).withValues(alpha: 0.45),
+                      width: 0.5,
+                    ),
+                  ),
                 ),
                 child: Column(
                   children: [
                     Row(
                       children: [
                         Text(
-                          '相机相册 (${visible.length})',
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
+                          '相册',
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            color: IosPalette.label(brightness),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          ctrl.totalPhotoHandlesCount > 0
+                              ? '${visible.length}/${ctrl.totalPhotoHandlesCount}'
+                              : '${visible.length}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: IosPalette.secondaryLabel(brightness),
                           ),
                         ),
                         const Spacer(),
                         if (_selectedHandles.isNotEmpty)
-                          TextButton(
+                          CupertinoButton(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            minimumSize: const Size(0, 32),
                             onPressed: () => setState(() => _selectedHandles.clear()),
-                            child: Text('取消 (${_selectedHandles.length})'),
+                            child: Text('取消 (${_selectedHandles.length})', style: TextStyle(color: accent, fontSize: 14)),
                           ),
-                        FilledButton.icon(
+                        CupertinoButton(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          minimumSize: const Size(0, 32),
+                          color: accent,
+                          borderRadius: BorderRadius.circular(16),
                           onPressed: ctrl.isConnected && !ctrl.isLoadingGallery && !ctrl.isDownloading
                               ? () => unawaited(ctrl.loadGallery())
                               : null,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _nikonYellow,
-                            foregroundColor: Colors.black,
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            minimumSize: const Size(0, 34),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(CupertinoIcons.refresh, size: 15, color: Colors.black),
+                              SizedBox(width: 4),
+                              Text('刷新', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.black)),
+                            ],
                           ),
-                          icon: const Icon(Icons.refresh, size: 17),
-                          label: const Text('刷新', style: TextStyle(fontWeight: FontWeight.bold)),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _FilterChip(
-                            label: '全部',
-                            selected: _filter == null,
-                            onTap: () => setState(() => _filter = null),
-                          ),
-                          const SizedBox(width: 6),
-                          _FilterChip(
-                            label: 'JPG',
-                            selected: _filter == MediaKind.jpeg,
-                            onTap: () => setState(() => _filter = MediaKind.jpeg),
-                          ),
-                          const SizedBox(width: 6),
-                          _FilterChip(
-                            label: 'RAW',
-                            selected: _filter == MediaKind.raw,
-                            onTap: () => setState(() => _filter = MediaKind.raw),
-                          ),
-                          const SizedBox(width: 6),
-                          _FilterChip(
-                            label: '视频',
-                            selected: _filter == MediaKind.video,
-                            onTap: () => setState(() => _filter = MediaKind.video),
-                          ),
-                        ],
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: CupertinoSlidingSegmentedControl<int>(
+                        groupValue: _filterSegment,
+                        backgroundColor: IosPalette.secondaryFill(brightness),
+                        thumbColor: IosPalette.cardBackground(brightness),
+                        onValueChanged: (v) {
+                          if (v != null) setState(() => _filterSegment = v);
+                        },
+                        children: {
+                          0: _segLabel('全部', brightness),
+                          1: _segLabel('JPG', brightness),
+                          2: _segLabel('RAW', brightness),
+                          3: _segLabel('视频', brightness),
+                        },
                       ),
                     ),
                   ],
                 ),
               ),
+
               if (ctrl.isDownloading)
                 Container(
-                  color: const Color(0xFF1D222B),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  color: IosPalette.cardBackground(brightness),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        ctrl.downloadStatus,
-                        style: const TextStyle(fontSize: 12.5, color: _nikonYellow),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              ctrl.downloadStatus,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: accent,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 6),
-                      LinearProgressIndicator(
-                        value: ctrl.downloadProgress > 0 ? ctrl.downloadProgress : null,
-                        color: _nikonYellow,
-                        backgroundColor: Colors.white12,
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: ctrl.downloadProgress > 0 ? ctrl.downloadProgress : null,
+                          minHeight: 5,
+                          color: accent,
+                          backgroundColor: IosPalette.secondaryFill(brightness),
+                        ),
                       ),
                     ],
                   ),
                 ),
+
               Expanded(
                 child: !ctrl.isConnected
-                    ? const Center(
+                    ? Center(
                         child: Text(
                           '请先在「监视器」页连接尼康 Z30',
-                          style: TextStyle(color: Colors.white54),
+                          style: TextStyle(color: IosPalette.secondaryLabel(brightness)),
                         ),
                       )
                     : ctrl.isLoadingGallery
-                        ? const Center(
+                        ? Center(
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                CircularProgressIndicator(color: _nikonYellow),
-                                SizedBox(height: 12),
+                                CupertinoActivityIndicator(radius: 14, color: accent),
+                                const SizedBox(height: 12),
                                 Text(
-                                  '正在读取相机存储卡文件列表...',
-                                  style: TextStyle(color: Colors.white54, fontSize: 13),
+                                  '正在读取最新照片...',
+                                  style: TextStyle(
+                                    color: IosPalette.secondaryLabel(brightness),
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ],
                             ),
                           )
                         : visible.isEmpty
                             ? Center(
-                                child: TextButton.icon(
+                                child: CupertinoButton(
                                   onPressed: () => unawaited(ctrl.loadGallery()),
-                                  icon: const Icon(Icons.cloud_download_outlined),
-                                  label: const Text('点击读取 SD 卡照片与视频'),
+                                  child: Text(
+                                    '点击读取 SD 卡照片与视频',
+                                    style: TextStyle(color: accent, fontWeight: FontWeight.w600),
+                                  ),
                                 ),
                               )
-                            : GridView.builder(
-                                padding: const EdgeInsets.all(6),
-                                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 3,
-                                  crossAxisSpacing: 6,
-                                  mainAxisSpacing: 6,
-                                ),
-                                itemCount: visible.length,
-                                itemBuilder: (_, idx) {
-                                  final item = visible[idx];
-                                  final isSelected = _selectedHandles.contains(item.handle);
-                                  return GestureDetector(
-                                    onTap: () {
-                                      if (_selectedHandles.isNotEmpty) {
-                                        setState(() {
-                                          if (isSelected) {
-                                            _selectedHandles.remove(item.handle);
-                                          } else {
-                                            _selectedHandles.add(item.handle);
-                                          }
-                                        });
-                                      } else {
-                                        unawaited(_openItemSheet(item));
-                                      }
-                                    },
-                                    onLongPress: () {
-                                      setState(() {
-                                        if (isSelected) {
-                                          _selectedHandles.remove(item.handle);
-                                        } else {
-                                          _selectedHandles.add(item.handle);
-                                        }
-                                      });
-                                    },
-                                    child: Container(
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFF171B22),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: isSelected ? _nikonYellow : Colors.white12,
-                                          width: isSelected ? 2.5 : 1,
-                                        ),
+                            : CustomScrollView(
+                                slivers: [
+                                  SliverPadding(
+                                    padding: const EdgeInsets.all(6),
+                                    sliver: SliverGrid(
+                                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 3,
+                                        crossAxisSpacing: 5,
+                                        mainAxisSpacing: 5,
                                       ),
-                                      clipBehavior: Clip.antiAlias,
-                                      child: Stack(
-                                        fit: StackFit.expand,
-                                        children: [
-                                          if (item.thumbnail != null)
-                                            Image.memory(
-                                              item.thumbnail!,
-                                              fit: BoxFit.cover,
-                                              gaplessPlayback: true,
-                                            )
-                                          else
-                                            Center(
-                                              child: Icon(
-                                                item.kind == MediaKind.video
-                                                    ? Icons.videocam_outlined
-                                                    : Icons.image_outlined,
-                                                color: Colors.white24,
-                                                size: 28,
-                                              ),
-                                            ),
-                                          Positioned(
-                                            top: 4,
-                                            left: 4,
-                                            child: _TypeBadge(
-                                              label: item.typeBadge,
-                                              kind: item.kind,
-                                            ),
-                                          ),
-                                          if (isSelected)
-                                            const Positioned(
-                                              top: 4,
-                                              right: 4,
-                                              child: CircleAvatar(
-                                                radius: 10,
-                                                backgroundColor: _nikonYellow,
-                                                child: Icon(
-                                                  Icons.check,
-                                                  size: 13,
-                                                  color: Colors.black,
-                                                ),
-                                              ),
-                                            )
-                                          else if (item.isDownloaded)
-                                            const Positioned(
-                                              top: 4,
-                                              right: 4,
-                                              child: Icon(
-                                                Icons.check_circle,
-                                                color: Colors.greenAccent,
-                                                size: 16,
-                                              ),
-                                            ),
-                                          Positioned(
-                                            left: 0,
-                                            right: 0,
-                                            bottom: 0,
-                                            child: Container(
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 5,
-                                                vertical: 2,
-                                              ),
-                                              color: Colors.black54,
-                                              child: Text(
-                                                item.formattedSize,
-                                                maxLines: 1,
-                                                textAlign: TextAlign.right,
-                                                style: const TextStyle(
-                                                  color: Colors.white70,
-                                                  fontSize: 10,
-                                                  fontFamily: 'monospace',
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ],
+                                      delegate: SliverChildBuilderDelegate(
+                                        (_, idx) => _buildPhotoTile(visible[idx], brightness, accent),
+                                        childCount: visible.length,
                                       ),
                                     ),
-                                  );
-                                },
+                                  ),
+                                  if (ctrl.hasMorePhotos)
+                                    SliverToBoxAdapter(
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 14),
+                                        child: Center(
+                                          child: ctrl.isLoadingMoreGallery
+                                              ? CupertinoActivityIndicator(color: accent)
+                                              : CupertinoButton(
+                                                  color: IosPalette.secondaryFill(brightness),
+                                                  borderRadius: BorderRadius.circular(18),
+                                                  padding: const EdgeInsets.symmetric(
+                                                    horizontal: 20,
+                                                    vertical: 8,
+                                                  ),
+                                                  onPressed: () => unawaited(ctrl.loadMoreGallery()),
+                                                  child: Text(
+                                                    '加载更多（剩余 ${ctrl.totalPhotoHandlesCount - ctrl.photos.length} 项）',
+                                                    style: TextStyle(
+                                                      color: IosPalette.label(brightness),
+                                                      fontSize: 13,
+                                                      fontWeight: FontWeight.w600,
+                                                    ),
+                                                  ),
+                                                ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
               ),
+
               if (selectedItems.isNotEmpty)
                 Container(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-                  color: const Color(0xFF171B22),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: ctrl.isDownloading
-                              ? null
-                              : () => unawaited(_downloadAndSave(selectedItems)),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: _nikonYellow,
-                            foregroundColor: Colors.black,
-                          ),
-                          icon: const Icon(Icons.download),
-                          label: Text('批量下载已选 (${selectedItems.length})'),
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+                  decoration: BoxDecoration(
+                    color: IosPalette.cardBackground(brightness),
+                    border: Border(
+                      top: BorderSide(
+                        color: IosPalette.separator(brightness).withValues(alpha: 0.45),
+                        width: 0.5,
+                      ),
+                    ),
+                  ),
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: CupertinoButton(
+                      color: accent,
+                      borderRadius: BorderRadius.circular(12),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      onPressed: ctrl.isDownloading
+                          ? null
+                          : () => unawaited(_downloadAndSave(selectedItems)),
+                      child: Text(
+                        '批量高速下载 (${selectedItems.length})',
+                        style: const TextStyle(
+                          color: Colors.black,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 15,
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
             ],
           ),
         );
       },
+    );
+  }
+
+  Widget _segLabel(String text, Brightness brightness) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          color: IosPalette.label(brightness),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPhotoTile(PhotoItem item, Brightness brightness, Color accent) {
+    final isSelected = _selectedHandles.contains(item.handle);
+    return GestureDetector(
+      onTap: () {
+        if (_selectedHandles.isNotEmpty) {
+          setState(() {
+            if (isSelected) {
+              _selectedHandles.remove(item.handle);
+            } else {
+              _selectedHandles.add(item.handle);
+            }
+          });
+        } else {
+          unawaited(_openItemSheet(item));
+        }
+      },
+      onLongPress: () {
+        setState(() {
+          if (isSelected) {
+            _selectedHandles.remove(item.handle);
+          } else {
+            _selectedHandles.add(item.handle);
+          }
+        });
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: IosPalette.cardBackground(brightness),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: isSelected ? accent : IosPalette.separator(brightness).withValues(alpha: 0.3),
+            width: isSelected ? 2.5 : 0.6,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (item.thumbnail != null)
+              Image.memory(
+                item.thumbnail!,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+              )
+            else
+              Center(
+                child: Icon(
+                  item.kind == MediaKind.video ? CupertinoIcons.video_camera : CupertinoIcons.photo,
+                  color: IosPalette.secondaryLabel(brightness).withValues(alpha: 0.5),
+                  size: 26,
+                ),
+              ),
+            Positioned(
+              top: 5,
+              left: 5,
+              child: _TypeBadge(label: item.typeBadge, kind: item.kind),
+            ),
+            if (isSelected)
+              Positioned(
+                top: 5,
+                right: 5,
+                child: CircleAvatar(
+                  radius: 10,
+                  backgroundColor: accent,
+                  child: const Icon(CupertinoIcons.checkmark_alt, size: 13, color: Colors.black),
+                ),
+              )
+            else if (item.isDownloaded)
+              const Positioned(
+                top: 5,
+                right: 5,
+                child: Icon(CupertinoIcons.check_mark_circled_solid, color: IosPalette.iosGreen, size: 17),
+              ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                color: Colors.black.withValues(alpha: 0.45),
+                child: Text(
+                  item.formattedSize,
+                  maxLines: 1,
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 9.5,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -460,16 +592,16 @@ class _TypeBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bg = switch (kind) {
-      MediaKind.raw => const Color(0xFF6A1B9A),
-      MediaKind.video => const Color(0xFFC62828),
-      MediaKind.jpeg => const Color(0xFF1565C0),
-      MediaKind.other => Colors.grey.shade800,
+      MediaKind.raw => const Color(0xFF7B1FA2),
+      MediaKind.video => IosPalette.iosRed,
+      MediaKind.jpeg => IosPalette.iosBlue,
+      MediaKind.other => const Color(0xFF636366),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
       decoration: BoxDecoration(
-        color: bg.withValues(alpha: 0.9),
-        borderRadius: BorderRadius.circular(4),
+        color: bg.withValues(alpha: 0.90),
+        borderRadius: BorderRadius.circular(5),
       ),
       child: Text(
         label,
@@ -479,33 +611,6 @@ class _TypeBadge extends StatelessWidget {
           fontWeight: FontWeight.bold,
         ),
       ),
-    );
-  }
-}
-
-class _FilterChip extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _FilterChip({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return ChoiceChip(
-      label: Text(label, style: const TextStyle(fontSize: 12)),
-      selected: selected,
-      selectedColor: const Color(0xFFF5B800).withValues(alpha: 0.25),
-      labelStyle: TextStyle(
-        color: selected ? const Color(0xFFF5B800) : Colors.white70,
-        fontWeight: selected ? FontWeight.bold : FontWeight.normal,
-      ),
-      visualDensity: VisualDensity.compact,
-      onSelected: (_) => onTap(),
     );
   }
 }
